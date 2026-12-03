@@ -16,6 +16,7 @@ from core.chunker import TextChunk
 from core.config import MODEL_REGISTRY, NamingPolicy
 from core.logger import StructuredLogger
 from health.monitor import (
+    RuntimeHealthMonitor,
     inspect_llama_gpu_offload,
     parse_prometheus_metrics,
     query_gpu_snapshot,
@@ -290,6 +291,51 @@ class TestInferenceClientsAndHealth(unittest.IsolatedAsyncioTestCase):
             snap2 = query_gpu_snapshot(timeout_sec=1.2, max_cache_age_sec=10.0)
             self.assertEqual(snap2["mem_used"], "4200")
             self.assertEqual(fake_exec.call_count, 1)
+
+    def test_watchdog_status_bar_minute_format_non_resetting_and_mock_hidden(self) -> None:
+        logger = StructuredLogger(echo_stdout=False)
+        spec = MODEL_REGISTRY["sakura-14b"]
+
+        # 1. Mock mode omits watchdog completely
+        mock_cli = MockInferenceClient(tier=spec, logger=logger, simulated_latency_sec=0.0)
+        mock_mon = RuntimeHealthMonitor(
+            tier=spec,
+            server_proc=None,
+            server_url="",
+            infer_client=mock_cli,
+            idle_limit_minutes=20,
+            logger=logger,
+        )
+        mock_bar = mock_mon.format_status_bar()
+        self.assertNotIn("看门狗", mock_bar)
+        self.assertNotIn("自动停机", mock_bar)
+
+        # 2. Real mode shows minute-level countdown & does NOT reset during active inference
+        fake_proc = mock.MagicMock()
+        fake_proc.pid = 1234
+        fake_proc.poll.return_value = None
+        real_cli = LlamaServerClient(base_url="http://127.0.0.1:18080", tier=spec, logger=logger)
+        real_mon = RuntimeHealthMonitor(
+            tier=spec,
+            server_proc=fake_proc,
+            server_url="http://127.0.0.1:18080",
+            infer_client=real_cli,
+            idle_limit_minutes=20,
+            logger=logger,
+        )
+        # Prevent background thread spawn during unit test
+        real_mon._ensure_telemetry_thread = lambda: None  # type: ignore[method-assign]
+        # Simulate 2 minutes elapsed + active inference happening right now
+        real_mon._started_mono -= 125.0
+        real_cli.active_requests = 4
+        real_cli.last_inference_mono = real_mon._started_mono + 125.0
+        bar_active = real_mon.format_status_bar()
+        self.assertIn("**自动停机** `17m 后`", bar_active)
+        self.assertIn("`4/4`", bar_active)
+
+        # Verify formatting helpers for >=1h and <1m
+        self.assertEqual(RuntimeHealthMonitor._format_remaining_minutes(7080), "1h 58m 后")
+        self.assertEqual(RuntimeHealthMonitor._format_remaining_minutes(45), "<1m 后")
 
 
 if __name__ == "__main__":

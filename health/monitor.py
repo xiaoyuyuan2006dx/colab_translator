@@ -223,7 +223,8 @@ class RuntimeHealthMonitor:
 
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
-        self._last_active_mono = time.monotonic()
+        self._started_mono = time.monotonic()
+        self._last_active_mono = self._started_mono
         self._last_predicted_tokens = 0
         self._active_slots = 0
         self._deferred_reqs = 0
@@ -341,6 +342,17 @@ class RuntimeHealthMonitor:
                 proc_alive,
             )
 
+    @staticmethod
+    def _format_remaining_minutes(remain_sec: int) -> str:
+        """Format remaining runtime as minute-granularity string (no second-level jitter)."""
+        if remain_sec < 60:
+            return "<1m 后"
+        total_min = remain_sec // 60
+        rem_h, rem_m = divmod(total_min, 60)
+        if rem_h > 0:
+            return f"{rem_h}h {rem_m:02d}m 后"
+        return f"{rem_m}m 后"
+
     def format_status_bar(self, force_refresh: bool = False) -> str:
         if force_refresh and not self.is_mock_mode:
             pred_total, proc_cnt, defer_cnt, proc_alive = self.scrape_metrics_once()
@@ -352,20 +364,17 @@ class RuntimeHealthMonitor:
             with self._lock:
                 gpu = dict(self._cached_gpu)
 
-        with self._lock:
-            idle_elapsed = max(0.0, time.monotonic() - self._last_active_mono)
-        remain_sec = max(0, int(self.idle_limit_sec - idle_elapsed))
-        rem_h, rem_rem = divmod(remain_sec, 3600)
-        rem_m, rem_s = divmod(rem_rem, 60)
-
         if self.is_mock_mode:
             return (
                 f"**模型** `{self.tier.tier_id}` ({self.tier.parallel}并发) ｜ "
                 f"🟣 **离线 Mock** ｜ "
                 f"**显存** `0/0 MiB` ｜ "
-                f"**槽位/生成** `{proc_cnt}/{self.tier.parallel}` · `{pred_total} tok` ｜ "
-                f"**看门狗** `{rem_h:02d}:{rem_m:02d}:{rem_s:02d}`"
+                f"**槽位/生成** `{proc_cnt}/{self.tier.parallel}` · `{pred_total} tok`"
             )
+
+        elapsed_sec = max(0.0, time.monotonic() - self._started_mono)
+        remain_sec = max(0, int(self.idle_limit_sec - elapsed_sec))
+        rem_label = self._format_remaining_minutes(remain_sec)
 
         pid_val = self.server_proc.pid if self.server_proc else -1
         alive_badge = (
@@ -377,7 +386,7 @@ class RuntimeHealthMonitor:
             f"{alive_badge} ｜ "
             f"**显存** `{gpu['mem_used']}/{gpu['mem_total']} MiB` ({gpu['name']}) ｜ "
             f"**槽位/生成** `{proc_cnt}/{self.tier.parallel}{queue_suffix}` · `{pred_total} tok` ｜ "
-            f"**自动停机** `{rem_h:02d}:{rem_m:02d}:{rem_s:02d}`"
+            f"**自动停机** `{rem_label}`"
         )
 
     def read_llama_raw_tail(self, max_lines: int = 80) -> str:
@@ -417,8 +426,8 @@ class RuntimeHealthMonitor:
             self._telemetry_thread.join(timeout=2.0)
 
     def _watchdog_loop(self) -> None:
-        poll_interval = 30.0
-        heartbeat_every_n = 20
+        poll_interval = 15.0
+        heartbeat_every_n = 40
         tick = 0
         warned_dead = False
 
@@ -433,22 +442,21 @@ class RuntimeHealthMonitor:
                     f"ALERT | llama-server (PID={self.server_proc.pid}) 已异常退出，exit_code={rc}",
                 )
 
-            with self._lock:
-                idle_sec = max(0.0, time.monotonic() - self._last_active_mono)
+            runtime_sec = max(0.0, time.monotonic() - self._started_mono)
 
             if tick % heartbeat_every_n == 0:
                 self.logger.log(
                     "WATCHDOG",
                     f"HEARTBEAT | alive={proc_alive} | active_slots={proc_cnt} | "
                     f"predicted_tokens_total={pred_total} | "
-                    f"idle={idle_sec / 60:.1f}/{self.idle_limit_sec / 60:.0f}min",
+                    f"uptime={runtime_sec / 60:.1f}/{self.idle_limit_sec / 60:.0f}min",
                 )
 
-            if idle_sec >= self.idle_limit_sec:
+            if runtime_sec >= self.idle_limit_sec:
                 self.logger.log(
                     "WATCHDOG",
-                    f"SHUTDOWN | 已连续空闲 {idle_sec / 60:.1f} 分钟无真实推理请求，"
-                    "正在停止服务并调用 google.colab.runtime.unassign() 释放 GPU",
+                    f"SHUTDOWN | 已运行满 {runtime_sec / 60:.1f} 分钟（硬时长上限，推理不重置），"
+                    "正在停止服务并调用 google.colab.runtime.unassign() 结束 Runtime 释放 GPU",
                 )
                 try:
                     if self.server_proc is not None and self.server_proc.poll() is None:
@@ -1039,7 +1047,7 @@ def bootstrap_runtime(
     backend_mode: str = "colab",
     llama_port: int = 18080,
     web_ui_port: int = 7860,
-    idle_shutdown_minutes: int = 120,
+    idle_shutdown_minutes: int = 20,
     session_namespace: Optional[Dict[str, Any]] = None,
     runtime_dir: Optional[Path | str] = None,
 ) -> Tuple[StructuredLogger, BaseInferenceClient, RuntimeHealthMonitor, Optional[subprocess.Popen[Any]], int]:
@@ -1141,6 +1149,6 @@ def bootstrap_runtime(
     logger.log(
         "READY",
         f"冷启动全部完成，总耗时 {total_cold:.2f}s | "
-        f"{idle_shutdown_minutes} 分钟真实推理空闲看门狗已后台运行",
+        f"{idle_shutdown_minutes} 分钟定时自动停机看门狗已后台运行（到期自动结束 Runtime，推理不重置）",
     )
     return logger, real_client, monitor, proc, actual_llama_port

@@ -1,7 +1,7 @@
 # 项目进度与阶段二开发清单（Colab Pro 日译中 ACGN / 百合同人私密翻译工具）
 
 > 最后更新时间：2026-12-02  
-> 当前状态：**阶段一单文件 Demo 已完成全部稳定性加固并落盘**；**阶段二模块化拆分、持久化与「日文原名/称呼保留」方案已完成设计对齐，待下次启动开发。**
+> 当前状态：**阶段一单文件 Demo（`acgn_colab_demo.ipynb`）与阶段二模块化正式版（`acgn_colab_pro.ipynb` + 6 大模块包 + 全套自动化单测）均已全部完成落盘并通过并行审查验收。**
 
 ---
 
@@ -45,29 +45,35 @@
 
 ---
 
-## 三、阶段二完整开发任务清单（Tasklist）
+## 三、阶段二完整开发任务清单（Tasklist — 已全部完成）
 
-下次恢复开发时按以下 6 步顺序推进（保留根目录 `acgn_colab_demo.ipynb` 作为阶段一独立备份）：
+根目录 `acgn_colab_demo.ipynb` 已原样保留作为阶段一单文件独立备份，阶段二模块化实现全部完成：
 
-- [ ] **Step 1 — 搭建模块化目录骨架与基础配置日志层**
-  - 建立包结构：`core/`、`clients/`、`storage/`、`health/`、`ui/`、`tests/`。
-  - 抽离 `core/config.py`（4 档模型规格、解码基线、命名策略枚举）与 `core/logger.py`（内存环形缓冲 + 文件同步 + 零正文隐私红线）。
-- [ ] **Step 2 — 拆分分段器、三模型提示词与「日文原名/称呼保留」质检引擎**
-  - 实现 `core/chunker.py`（自然段与闭合引号无损切分、动态术语匹配、日文敬称/姓名片段自动识别与同名锁定合并，严格遵循手动术语表最高优先级）。
-  - 实现 `core/prompts.py`（`Murasaki` / `Sakura v1.0` / `HY-MT1.5` 三套模板及三档 `naming_policy` 适配）。
-  - 实现 `core/qc.py`（支持白名单遮罩的 `kana_leak` 检测、复读/拒答/长度比检测、引号规整与百合同人“他”字只读告警）。
-- [ ] **Step 3 — 实现 `colab` / `mock` 双推理客户端与运行健康监控**
-  - 实现 `clients/inference.py`：统一异步流式客户端接口，包含真实 SSE 流式客户端 `LlamaServerClient`（`read=30s` + 单段总超时 + 1.5s 心跳 + 单段独立调参重翻接口）与离线确定性客户端 `MockInferenceClient`（不消耗 Colab 计算单元即可本地联调 UI 与跑单测）。
-  - 实现 `health/monitor.py`：封装预编译 CUDA 包 + `cudart` 配套库下载、GPU 层数核验、`max_tokens=1` 预热与 2h 真实推理空闲自动 `unassign()` 看门狗。
-- [ ] **Step 4 — 开发 Google Drive / 本地双兼容持久化层（`storage/`）**
-  - Colab 默认挂载路径 `/content/drive/MyDrive/ACGN_Translator/`，无 Drive 环境自动回退至项目内 `./.acgn_data/`。
-  - **作品术语库（JSON）**：按作品隔离读写术语表与默认命名策略，支持新建/切换/删除作品、表单编辑、「一键添加日文原名锁定」与批量文本导入导出。
-  - **翻译历史库（SQLite）**：保存每次任务的元数据与逐段双语对照结果，支持按记录回载、**单条删除**、**一键清空全部历史**以及**「无痕模式（本次不落盘）」**开关。
-- [ ] **Step 5 — 开发多编码 `.txt` / `.epub` 解析器与整书异步翻译调度**
-  - `.txt` 自动探测 `UTF-8 / UTF-8-SIG / CP932 (Shift_JIS) / EUC-JP / UTF-16` 编码并支持按章切分。
-  - `.epub` 按阅读顺序（`spine`）提取正文章节，支持勾选指定章节范围翻译。
-  - 后台异步按章推进、实时查询章节/段落进度、支持**中途安全取消**（每章翻完即时落盘防丢），支持导出下载**纯中文 `.txt`**、**中日双语 `.txt`** 及**保留原书排版的中文/双语 `.epub`**。
-- [ ] **Step 6 — 构建正式版多标签页 Gradio 工作台、启动入口与全套 `pytest` 单测**
-  - 实现 `ui/app.py`：集成「快翻 & 双语逐段对照精修（支持选中单段调 `temperature` / `frequency_penalty` / 补充术语独立重翻并同步全文与历史）」「整书异步翻译」「作品术语库」「历史记录」「运行健康与原始日志」五大模块。
-  - 生成正式版 Colab 启动入口 `acgn_colab_pro.ipynb`（支持从已挂载 Google Drive 项目目录或 Git 仓库/本地目录一键加载运行）。
-  - 编写并跑通 `tests/` 下全套 `pytest` 单元测试（覆盖分段无损重构、三模型提示词、原名敬称锁定与假名遮罩防误杀、SSE 流式超时、Mock 并发/重翻、存储增删清空及 `.txt`/`.epub` 往返解析）。
+- [x] **Step 1 — 搭建模块化目录骨架与基础配置日志层**
+  - 已建立包结构：`core/`、`clients/`、`storage/`、`health/`、`ui/`、`tests/`。
+  - 已实现 `core/config.py`（4 档模型规格、解码基线、三档命名策略枚举）与 `core/logger.py`（内存环形缓冲 + 文件同步 + 零正文隐私红线）。
+- [x] **Step 2 — 拆分分段器、三模型提示词与「日文原名/称呼保留」质检引擎**
+  - 已实现 `core/chunker.py`（自然段与闭合引号无损切分、偏移量级手动术语最高优覆盖、日文敬称/姓名片段精准提取与同名锁定合并，排除了常见日常词与否定动词误匹配）。
+  - 已实现 `core/prompts.py`（`Murasaki` 动态命名规范、`Sakura v1.0` 官方微调 `System` 不变 + `[Glossary]` 动态同名对注入、`HY-MT1.5` 参考翻译行注入）。
+  - 已实现 `core/qc.py`（支持空格隔离白名单遮罩的 `kana_leak` 检测、复读/拒答/长度比检测、直角引号规整且不改繁简汉字、百合同人“他”字只读告警）。
+- [x] **Step 3 — 实现 `colab` / `mock` 双推理客户端与运行健康监控**
+  - 已实现 `clients/inference.py`：统一异步流式客户端接口 `BaseInferenceClient`，包含真实 SSE 流式客户端 `LlamaServerClient`（`read=30s` 分片读超时 + `180s` 单段总超时 + 1.5s 心跳 + 单段独立调参重翻接口）与离线确定性客户端 `MockInferenceClient`。
+  - 已实现 `health/monitor.py`：封装预编译 CUDA 包 + `cudart` 配套库下载、GPU 层数核验、`max_tokens=1` 预热、PID 命令行安全校验与 2h 真实推理空闲自动 `unassign()` 看门狗。
+- [x] **Step 4 — 开发 Google Drive / 本地双兼容持久化层（`storage/`）**
+  - 已实现 `storage/paths.py`：Colab 已挂载 Drive 时自动使用 `/content/drive/MyDrive/ACGN_Translator/`，否则自动回退至 `./.acgn_data/`。
+  - 已实现 `storage/glossary_store.py`（JSON 原子写盘）：按作品隔离读写术语表与默认命名策略，支持新建/切换/删除作品、表格编辑、「一键添加日文原名锁定」与批量导入导出。
+  - 已实现 `storage/history_store.py`（SQLite `TRUNCATE` 模式兼容 Drive FUSE）：保存元数据与逐段双语对照，支持按记录回载（含多章节映射同步）、单条删除、一键清空全部历史（含 `VACUUM` 物理擦除）及「无痕模式（本次不落盘）」。
+- [x] **Step 5 — 开发多编码 `.txt` / `.epub` 解析器与整书异步翻译调度**
+  - 已实现 `core/book_io.py`：`.txt` 自动探测 `UTF-8 / UTF-8-SIG / CP932 (Shift_JIS) / EUC-JP / UTF-16 / UTF-32 / ISO-2022-JP` 并按章切分；`.epub` 按 `spine` 顺序提取正文并剔除 `<rt>` 振假名干扰，导出时保留嵌套容器、插图、CSS 与双语原文振假名。
+  - 已实现 `core/book_pipeline.py`：后台按章推进、逐章即时落盘、中途安全取消保留已译章节、无痕临时目录隔离，以及**纯中文 `.txt`**、**中日双语 `.txt`**、**保排版纯中文 `.epub`**、**保排版中日双语 `.epub`** 四格式导出。
+- [x] **Step 6 — 构建正式版多标签页 Gradio 工作台、启动入口与全套自动化单测**
+  - 已实现 `ui/app.py`：集成「快翻 & 双语逐段精修」「整书异步翻译」「作品术语库」「历史记录」「运行健康与原始日志」五大标签页（兼容 Gradio 4.44+ / 5.x `allowed_paths` 与 `type="array"`）。
+  - 已生成正式版启动入口 `acgn_colab_pro.ipynb`（支持可选挂载 Google Drive 及从当前目录 / Drive 目录 / Git 仓库一键加载运行，并支持 `colab` / `mock` 双后端）。
+  - 已完成并跑通 `tests/` 下全套 19 项单元与集成测试（`pytest` 与 `python3 -m unittest discover -s tests -v` 双兼容）。
+
+---
+
+## 四、文档同步与后续待办跟踪（Follow-up）
+
+- [x] **README Cell 参数文档补充**：已于 `README.md` 补充正式版 `acgn_colab_pro.ipynb` 全部 9 项 Cell 1 表单参数说明、Cell 2 项目路径探测优先级、与轻量版 `acgn_colab_demo.ipynb` 的参数对照及参数变更后的重跑规则。
+- [x] **`acgn_colab_pro.ipynb` 挂载开关精简**：已移除 Cell 1 表单中的 `MOUNT_GOOGLE_DRIVE` 开关，Cell 2 在 Colab 环境（`/content` 存在）下默认尝试挂载 Google Drive（失败自动回退 `./.acgn_data/`），并同步更新 `README.md` 与 `HANDOFF.md`。

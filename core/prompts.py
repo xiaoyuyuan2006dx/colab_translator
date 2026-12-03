@@ -86,19 +86,11 @@ def build_chat_messages(
         ]
 
     if family == "sakura":
-        # Sakura v1.0 keeps SAKURA_SYSTEM_PROMPT untouched and relies on native [Glossary]
-        # where `matched_glossary` already merges manual terms + auto-locked JP name/honorific pairs.
-        prefix_blocks: List[str] = []
-        if prev_jp_context and prev_zh_context:
-            prefix_blocks.append(
-                "【前文参考语境（仅供统一称谓与人称代词，请勿重复翻译）】\n"
-                f"日文：{prev_jp_context}\n中文：{prev_zh_context}"
-            )
-        elif prev_jp_context:
-            prefix_blocks.append(
-                f"【前文参考语境（仅供理解上下文，请勿重复翻译）】\n{prev_jp_context}"
-            )
-
+        # Sakura v1.0 keeps SAKURA_SYSTEM_PROMPT and official user trigger untouched.
+        # - Parallel mode (prev_zh_context == ""): inject NO raw JP context so every chunk matches
+        #   standalone single-chunk distribution and never triggers omission.
+        # - Serial / retune mode (both prev_jp_context & prev_zh_context present): pass prior turn
+        #   via official multi-turn chat history (user -> assistant -> user).
         if matched_glossary:
             g_lines = [
                 f"{g.src}->{g.dst} #{g.note}"
@@ -106,32 +98,27 @@ def build_chat_messages(
                 else f"{g.src}->{g.dst}"
                 for g in matched_glossary
             ]
-            if policy == NamingPolicy.KEEP_JP_NAMES_AND_HONORIFICS:
-                instr = "根据以上术语表的对应关系（人名及日文称呼/敬称严格保留日文原文，不音译、不意译），把下面的日文文本翻译成中文："
-            elif policy == NamingPolicy.KEEP_JP_NAMES_ONLY:
-                instr = "根据以上术语表的对应关系（人名严格保留日文原文，不音译、不改写），把下面的日文文本翻译成中文："
-            else:
-                instr = "根据以上术语表的对应关系，把下面的日文文本翻译成中文："
-            task_section = "[Glossary]\n" + "\n".join(g_lines) + f"\n\n{instr}\n{chunk_text}"
+            task_section = (
+                "[Glossary]\n"
+                + "\n".join(g_lines)
+                + f"\n\n根据以上术语表的对应关系，把下面的日文文本翻译成中文：\n{chunk_text}"
+            )
         else:
-            if policy == NamingPolicy.KEEP_JP_NAMES_AND_HONORIFICS:
-                task_section = (
-                    "将下面的日文文本翻译成中文（人名及日文称呼/敬称严格保留日文原文，不音译、不意译）：\n"
-                    f"{chunk_text}"
-                )
-            elif policy == NamingPolicy.KEEP_JP_NAMES_ONLY:
-                task_section = (
-                    "将下面的日文文本翻译成中文（人名严格保留日文原文，不音译、不改写）：\n"
-                    f"{chunk_text}"
-                )
-            else:
-                task_section = f"将下面的日文文本翻译成中文：\n{chunk_text}"
+            task_section = f"将下面的日文文本翻译成中文：\n{chunk_text}"
 
-        prefix_blocks.append(task_section)
-        return [
+        messages: List[Dict[str, str]] = [
             {"role": "system", "content": SAKURA_SYSTEM_PROMPT},
-            {"role": "user", "content": "\n\n".join(prefix_blocks)},
         ]
+        if prev_jp_context and prev_zh_context:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": f"将下面的日文文本翻译成中文：\n{prev_jp_context}",
+                }
+            )
+            messages.append({"role": "assistant", "content": prev_zh_context})
+        messages.append({"role": "user", "content": task_section})
+        return messages
 
     if family == "hymt":
         ref_lines: List[str] = []

@@ -221,7 +221,7 @@ class BookTranslationRunner:
         extra_glossary_text: str = "",
         naming_policy: NamingPolicy | str = DEFAULT_NAMING_POLICY,
         mode: str = "parallel",
-        chunk_max_chars: int = 500,
+        chunk_max_chars: int = 380,
         normalize_quotes: bool = True,
         yuri_pronoun_alert: bool = True,
         incognito: bool = False,

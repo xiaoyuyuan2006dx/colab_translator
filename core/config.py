@@ -190,7 +190,7 @@ class DecodeConfig:
 
     temperature: float = 0.12
     top_p: float = 0.60
-    frequency_penalty: float = 0.08
+    frequency_penalty: float = 0.0
     retry_temperature: float = 0.16
     retry_top_p: float = 0.65
     retry_frequency_penalty: float = 0.32

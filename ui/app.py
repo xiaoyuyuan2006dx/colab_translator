@@ -3377,7 +3377,7 @@ def create_workbench_controller(
     logger: StructuredLogger,
     storage_root: Optional[Path | str] = None,
     default_naming_policy: NamingPolicy | str = DEFAULT_NAMING_POLICY,
-    default_chunk_chars: int = 500,
+    default_chunk_chars: int = 380,
 ) -> WorkbenchController:
     """Wire persistence stores, book runner, and controller together."""
     root_path, storage_desc = resolve_storage_root(custom_root=storage_root)

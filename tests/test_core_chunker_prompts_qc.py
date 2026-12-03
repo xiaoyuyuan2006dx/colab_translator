@@ -15,7 +15,7 @@ from core.chunker import (
     resolve_chunk_glossary,
     split_japanese_text,
 )
-from core.config import NamingPolicy
+from core.config import DECODE_BASELINE, NamingPolicy
 from core.prompts import SAKURA_SYSTEM_PROMPT, build_chat_messages
 from core.qc import evaluate_qc_flags, postprocess_chunk_text
 
@@ -204,7 +204,8 @@ class TestModelPromptsAndMaskedQC(unittest.TestCase):
             GlossaryEntry(src="美鈴", dst="美铃", note="女主角", source="manual"),
         ]
         for policy in NamingPolicy:
-            sakura_msgs = build_chat_messages(
+            # 1. Serial / retune mode: official multi-turn history (system -> user -> assistant -> user)
+            sakura_serial = build_chat_messages(
                 family="sakura",
                 chunk_text="高松燈ちゃんと美鈴",
                 matched_glossary=entries,
@@ -212,12 +213,32 @@ class TestModelPromptsAndMaskedQC(unittest.TestCase):
                 prev_zh_context="前文ZH",
                 naming_policy=policy,
             )
-            # Official Sakura v1.0 fine-tuning system prompt MUST NOT change
-            self.assertEqual(sakura_msgs[0]["content"], SAKURA_SYSTEM_PROMPT)
-            # Auto-locked entries omit noisy Chinese notes; manual entries keep their #note
-            self.assertIn("[Glossary]\n高松燈ちゃん->高松燈ちゃん\n美鈴->美铃 #女主角", sakura_msgs[1]["content"])
-            if policy == NamingPolicy.KEEP_JP_NAMES_AND_HONORIFICS:
-                self.assertIn("人名及日文称呼/敬称严格保留日文原文", sakura_msgs[1]["content"])
+            self.assertEqual(len(sakura_serial), 4)
+            self.assertEqual(sakura_serial[0]["content"], SAKURA_SYSTEM_PROMPT)
+            self.assertEqual(sakura_serial[1], {"role": "user", "content": "将下面的日文文本翻译成中文：\n前文JP"})
+            self.assertEqual(sakura_serial[2], {"role": "assistant", "content": "前文ZH"})
+            self.assertIn(
+                "[Glossary]\n高松燈ちゃん->高松燈ちゃん\n美鈴->美铃 #女主角\n\n根据以上术语表的对应关系，把下面的日文文本翻译成中文：\n高松燈ちゃんと美鈴",
+                sakura_serial[3]["content"],
+            )
+            self.assertNotIn("【前文参考语境", sakura_serial[3]["content"])
+
+            # 2. Parallel mode (prev_zh_context == ""): NO raw JP context injected
+            sakura_parallel = build_chat_messages(
+                family="sakura",
+                chunk_text="高松燈ちゃんと美鈴",
+                matched_glossary=entries,
+                prev_jp_context="前文JP",
+                prev_zh_context="",
+                naming_policy=policy,
+            )
+            self.assertEqual(len(sakura_parallel), 2)
+            self.assertEqual(sakura_parallel[0]["content"], SAKURA_SYSTEM_PROMPT)
+            self.assertNotIn("前文JP", sakura_parallel[1]["content"])
+            self.assertNotIn("【前文参考语境", sakura_parallel[1]["content"])
+
+        self.assertEqual(DECODE_BASELINE.frequency_penalty, 0.0)
+        self.assertAlmostEqual(DECODE_BASELINE.retry_frequency_penalty, 0.32)
 
         mura_keep = build_chat_messages(
             family="murasaki",

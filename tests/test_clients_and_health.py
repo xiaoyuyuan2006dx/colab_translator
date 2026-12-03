@@ -17,6 +17,8 @@ from core.config import MODEL_REGISTRY, NamingPolicy
 from core.logger import StructuredLogger
 from health.monitor import (
     RuntimeHealthMonitor,
+    _start_async_warmup,
+    build_llama_server_cmd,
     inspect_llama_gpu_offload,
     parse_prometheus_metrics,
     query_gpu_snapshot,
@@ -336,6 +338,58 @@ class TestInferenceClientsAndHealth(unittest.IsolatedAsyncioTestCase):
         # Verify formatting helpers for >=1h and <1m
         self.assertEqual(RuntimeHealthMonitor._format_remaining_minutes(7080), "1h 58m 后")
         self.assertEqual(RuntimeHealthMonitor._format_remaining_minutes(45), "<1m 后")
+
+    def test_build_llama_server_cmd_enables_no_mmap_when_supported(self) -> None:
+        spec = MODEL_REGISTRY["sakura-14b"]
+        with mock.patch("health.monitor.subprocess.check_output") as fake_help:
+            fake_help.return_value = "--flash-attn on|off --jinja --cache-type-k --no-mmap --metrics"
+            cmd = build_llama_server_cmd(
+                server_bin=Path("/tmp/llama-server"),
+                model_path=Path("/tmp/model.gguf"),
+                spec=spec,
+                port=18080,
+                ld_library_path="/usr/local/cuda/lib64",
+            )
+            self.assertIn("--no-mmap", cmd)
+            self.assertIn("--metrics", cmd)
+
+            # Older binary without --no-mmap in --help should omit it cleanly
+            fake_help.return_value = "--flash-attn on|off --jinja --cache-type-k --metrics"
+            cmd_old = build_llama_server_cmd(
+                server_bin=Path("/tmp/llama-server"),
+                model_path=Path("/tmp/model.gguf"),
+                spec=spec,
+                port=18080,
+                ld_library_path="/usr/local/cuda/lib64",
+            )
+            self.assertNotIn("--no-mmap", cmd_old)
+
+    def test_start_async_warmup_uses_local_opener_and_handles_errors(self) -> None:
+        logger = StructuredLogger(echo_stdout=False)
+        fake_proc = mock.MagicMock()
+        fake_proc.poll.return_value = None
+
+        fake_resp = mock.MagicMock()
+        fake_resp.__enter__.return_value = fake_resp
+        fake_resp.__exit__.return_value = None
+        fake_resp.read.return_value = b'{"choices":[{"message":{"content":"ok"}}]}'
+
+        with mock.patch("health.monitor._LOCAL_HTTP_OPENER.open", return_value=fake_resp) as fake_open:
+            t = _start_async_warmup(proc=fake_proc, port=18080, logger=logger, timeout_sec=5.0)
+            self.assertTrue(t.daemon)
+            t.join(timeout=2.0)
+            self.assertFalse(t.is_alive())
+            self.assertEqual(fake_open.call_count, 1)
+            self.assertIn("后台预热完成", logger.dump_text())
+
+        logger_err = StructuredLogger(echo_stdout=False)
+        with mock.patch(
+            "health.monitor._LOCAL_HTTP_OPENER.open", side_effect=TimeoutError("timed out")
+        ):
+            t_err = _start_async_warmup(proc=fake_proc, port=18080, logger=logger_err, timeout_sec=5.0)
+            t_err.join(timeout=2.0)
+            self.assertFalse(t_err.is_alive())
+            self.assertIn("后台预热请求异常 (TimeoutError: timed out", logger_err.dump_text())
 
 
 if __name__ == "__main__":

@@ -57,6 +57,9 @@ CUDA_BUFFER_RE = re.compile(
 )
 CUDA_DEVICE_RE = re.compile(r"Device\s+\d+:\s*([^\n,]+)")
 
+# Dedicated proxy-free opener for localhost (127.0.0.1) probes so Colab proxy env vars never stall loopback calls.
+_LOCAL_HTTP_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 
 def parse_prometheus_metrics(metrics_text: str) -> Tuple[int, int, int]:
     """Parse llama-server `/metrics` total predicted tokens, active slots, and deferred queue."""
@@ -265,7 +268,7 @@ class RuntimeHealthMonitor:
 
         try:
             req = urllib.request.Request(f"{self.server_url}/metrics", method="GET")
-            with urllib.request.urlopen(req, timeout=max(0.2, float(timeout_sec))) as resp:
+            with _LOCAL_HTTP_OPENER.open(req, timeout=max(0.2, float(timeout_sec))) as resp:
                 body = resp.read().decode("utf-8", errors="replace")
             pred_total, proc_cnt, defer_cnt = parse_prometheus_metrics(body)
         except Exception:
@@ -801,8 +804,64 @@ def build_llama_server_cmd(
         cmd.append("--jinja")
     if "--cache-type-k" in help_text or "-ctk" in help_text or not help_text:
         cmd.extend(["-ctk", "q8_0", "-ctv", "q8_0"])
+    if "--no-mmap" in help_text or not help_text:
+        cmd.append("--no-mmap")
     cmd.append("--metrics")
     return cmd
+
+
+def _start_async_warmup(
+    proc: subprocess.Popen[Any],
+    port: int,
+    logger: StructuredLogger,
+    timeout_sec: float = 20.0,
+) -> threading.Thread:
+    """Run non-blocking `max_tokens=1` warmup on a background daemon thread so WebUI starts immediately."""
+
+    def _worker() -> None:
+        if proc.poll() is not None:
+            return
+        t_warm = time.perf_counter()
+        warmup_payload = json.dumps(
+            {
+                "messages": [{"role": "user", "content": "こんにちは"}],
+                "max_tokens": 1,
+                "temperature": 0.0,
+                "stream": False,
+            }
+        ).encode("utf-8")
+        warmup_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=warmup_payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with _LOCAL_HTTP_OPENER.open(warmup_req, timeout=max(2.0, float(timeout_sec))) as warm_resp:
+                _ = warm_resp.read()
+            warm_elapsed = time.perf_counter() - t_warm
+            logger.log(
+                "LOAD",
+                f"CUDA 算子与 KV Cache 后台预热完成 (max_tokens=1) | 预热耗时 {warm_elapsed:.2f}s",
+            )
+        except Exception as warm_exc:
+            warm_elapsed = time.perf_counter() - t_warm
+            if proc.poll() is not None:
+                logger.log(
+                    "LOAD",
+                    f"WARN | llama-server 在后台预热期间退出 (exit_code={proc.poll()}, {warm_elapsed:.2f}s)",
+                )
+                return
+            detail = str(warm_exc).strip().replace("\n", " ")[:160]
+            detail_suffix = f": {detail}" if detail else ""
+            logger.log(
+                "LOAD",
+                f"WARN | 后台预热请求异常 ({warm_exc.__class__.__name__}{detail_suffix}, {warm_elapsed:.2f}s)，不影响后续推理",
+            )
+
+    t = threading.Thread(target=_worker, name="acgn-llama-warmup", daemon=True)
+    t.start()
+    return t
 
 
 def launch_and_wait_llama_server(
@@ -857,7 +916,7 @@ def launch_and_wait_llama_server(
                 f"llama-server 启动失败提前退出 (exit_code={rc})。原始日志尾部：\n{tail}"
             )
         try:
-            with urllib.request.urlopen(health_url, timeout=2.0) as resp:
+            with _LOCAL_HTTP_OPENER.open(health_url, timeout=2.0) as resp:
                 if resp.status == 200:
                     load_elapsed = time.perf_counter() - t_load
                     raw_log_text = (
@@ -906,40 +965,12 @@ def launch_and_wait_llama_server(
                             f"WARN | 仅部分层卸载至 GPU ({off_cnt}/{tot_cnt})，存在 CPU 回退层，吞吐将明显下降",
                         )
 
-                    # Mandatory max_tokens=1 warmup for CUDA kernel & KV Cache initialization
-                    t_warm = time.perf_counter()
-                    warmup_payload = json.dumps(
-                        {
-                            "messages": [{"role": "user", "content": "こんにちは"}],
-                            "max_tokens": 1,
-                            "temperature": 0.0,
-                            "stream": False,
-                        }
-                    ).encode("utf-8")
-                    warmup_req = urllib.request.Request(
-                        f"http://127.0.0.1:{port}/v1/chat/completions",
-                        data=warmup_payload,
-                        headers={"Content-Type": "application/json"},
-                        method="POST",
+                    # Trigger non-blocking background warmup so WebUI launch isn't stalled by 60s
+                    _start_async_warmup(proc=proc, port=port, logger=logger, timeout_sec=20.0)
+                    logger.log(
+                        "LOAD",
+                        "已触发后台异步预热 (max_tokens=1, timeout=20s)，立即继续启动 WebUI",
                     )
-                    try:
-                        with urllib.request.urlopen(warmup_req, timeout=60.0) as warm_resp:
-                            _ = warm_resp.read()
-                        warm_elapsed = time.perf_counter() - t_warm
-                        logger.log(
-                            "LOAD",
-                            f"CUDA 算子与 KV Cache 首次预热完成 (max_tokens=1) | 预热耗时 {warm_elapsed:.2f}s",
-                        )
-                    except Exception as warm_exc:
-                        warm_elapsed = time.perf_counter() - t_warm
-                        if proc.poll() is not None:
-                            raise RuntimeError(
-                                f"llama-server 在首次预热时异常退出 (exit_code={proc.poll()})"
-                            ) from None
-                        logger.log(
-                            "LOAD",
-                            f"WARN | 首次预热请求异常 ({warm_exc.__class__.__name__}, {warm_elapsed:.2f}s)，将继续启动",
-                        )
                     return proc
         except urllib.error.HTTPError as http_err:
             if time.monotonic() - last_log_mono >= 5.0:

@@ -213,6 +213,10 @@ class TestChunkerAndNamingPolicy(unittest.TestCase):
         self.assertEqual(len(pairs), 3)
         rewritten_map = {e.src: (e.dst, e.note) for e in rewritten}
         self.assertEqual(rewritten_map["笑顔"], ("笑容", "名词"))
+        orig_to_note = {orig: rewritten_map[tok][1] for tok, orig in pairs}
+        self.assertEqual(orig_to_note["まりちゃん"], "女性人名，亲密称呼")
+        self.assertEqual(orig_to_note["手毬さん"], "人名，礼貌称呼")
+        self.assertEqual(orig_to_note["ことね"], "女性角色")
         for tok, orig in pairs:
             self.assertEqual(rewritten_map[tok][0], tok)
 

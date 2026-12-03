@@ -185,7 +185,7 @@ class TestWorkbenchControllerAndNotebooks(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list(ctrl.book_runner.export_dir.glob("*")), [])
 
             payload = json.loads(payload_json)
-            self.assertTrue(payload["filename"].endswith("_纯中文.txt"))
+            self.assertTrue(payload["filename"].endswith("_sakura-7b_CN.txt"))
             self.assertEqual(payload["mime"], "text/plain; charset=utf-8")
             decoded_txt = base64.b64decode(payload["b64"]).decode("utf-8")
             self.assertIn("高松燈ちゃん", decoded_txt)
@@ -195,6 +195,7 @@ class TestWorkbenchControllerAndNotebooks(unittest.IsolatedAsyncioTestCase):
             self.assertIn("已转存至持久化目录", save_msg)
             saved_epubs = list(ctrl.book_runner.export_dir.glob("*.epub"))
             self.assertEqual(len(saved_epubs), 1)
+            self.assertTrue(saved_epubs[0].name.endswith("_sakura-7b_CN.epub"))
 
             # Incognito guard: storage channel MUST block & refuse to write; browser channel STILL works
             blocked_msg = ctrl.save_book_export_to_storage("bi_txt", incognito=True)

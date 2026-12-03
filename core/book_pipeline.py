@@ -425,12 +425,16 @@ class BookTranslationRunner:
         if book is None or not completed:
             raise ValueError("当前尚无已完成的翻译章节可供导出")
 
-        safe_stem = re.sub(r'[\\/:*?"<>|\s]+', "_", book.title).strip("_") or "book"
+        raw_stem = Path(book.filename).stem if book.filename else book.title
+        safe_stem = re.sub(r'[\\/:*?"<>|\s]+', "_", raw_stem).strip("_") or "book"
+        model_tag = re.sub(
+            r'[\\/:*?"<>|\s]+', "_", str(self.infer_client.tier.tier_id or "model")
+        ).strip("_") or "model"
 
         if fmt == "zh_txt":
             content = export_txt_content(book, completed, bilingual=False)
             return (
-                f"{safe_stem}_纯中文.txt",
+                f"{safe_stem}_{model_tag}_CN.txt",
                 "text/plain; charset=utf-8",
                 content.encode("utf-8"),
             )
@@ -438,18 +442,18 @@ class BookTranslationRunner:
         if fmt == "bi_txt":
             content = export_txt_content(book, completed, bilingual=True)
             return (
-                f"{safe_stem}_中日双语.txt",
+                f"{safe_stem}_{model_tag}_CNJP.txt",
                 "text/plain; charset=utf-8",
                 content.encode("utf-8"),
             )
 
         if fmt == "zh_epub":
             payload = export_epub_bytes(book, completed, bilingual=False)
-            return f"{safe_stem}_纯中文.epub", "application/epub+zip", payload
+            return f"{safe_stem}_{model_tag}_CN.epub", "application/epub+zip", payload
 
         if fmt == "bi_epub":
             payload = export_epub_bytes(book, completed, bilingual=True)
-            return f"{safe_stem}_中日双语.epub", "application/epub+zip", payload
+            return f"{safe_stem}_{model_tag}_CNJP.epub", "application/epub+zip", payload
 
         raise ValueError(f"不支持的导出格式: {fmt}")
 

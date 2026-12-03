@@ -699,13 +699,44 @@ _FULLWIDTH_ASCII_TRANS = str.maketrans(
 )
 
 
+def _infer_placeholder_semantic_note(original_jp: str, explicit_note: str = "") -> str:
+    """Infer concise relationship/role note for masked JP names/titles so LLM keeps natural tone."""
+    cleaned_explicit = (explicit_note or "").strip()
+    if cleaned_explicit and cleaned_explicit not in (
+        "保留日文原名与称呼",
+        "保留日文原名",
+        "保留日文原称呼",
+        "日文原名锁定",
+    ):
+        return cleaned_explicit
+
+    if any(k in original_jp for k in ("お姉さま", "お姉様", "お姉ちゃん", "お姉さん", "姉さま", "姉様", "姉さん")):
+        return "姐姐敬称"
+    if any(k in original_jp for k in ("お兄さま", "お兄様", "お兄ちゃん", "お兄さん", "兄さま", "兄様", "兄さん")):
+        return "哥哥敬称"
+    if any(k in original_jp for k in ("先輩", "せんぱい")):
+        return "前辈"
+    if any(k in original_jp for k in ("先生", "せんせい")):
+        return "老师"
+    if original_jp.endswith("ちゃん"):
+        return "女性人名，亲密称呼"
+    if original_jp.endswith(("様", "さま", "お嬢さま", "お嬢様", "殿下", "殿")):
+        return "敬称"
+    if original_jp.endswith("さん"):
+        return "人名，礼貌称呼"
+    if original_jp.endswith("くん"):
+        return "人名，亲近称呼"
+    return "人名"
+
+
 def apply_identity_placeholders(
     chunk_text: str,
     entries: Sequence[GlossaryEntry],
 ) -> Tuple[str, List[GlossaryEntry], List[Tuple[str, str]]]:
     """Replace `src == dst` non-ASCII locked JP names/honorifics with collision-free ASCII tokens (N01, N02...).
 
-    Prevents JP->ZH models (especially Sakura v1.0) from forcibly translating or mutating locked Japanese names.
+    Prevents JP->ZH models (especially Sakura v1.0) from forcibly translating or mutating locked Japanese names,
+    while attaching semantic relationship notes so surrounding tone and pronouns remain natural.
     Returns `(masked_chunk_text, rewritten_glossary, placeholder_pairs)` where `placeholder_pairs` is `[(token, orig)]`.
     """
     if not chunk_text or not entries:
@@ -747,7 +778,7 @@ def apply_identity_placeholders(
             GlossaryEntry(
                 src=token,
                 dst=token,
-                note=entry.note or "人名",
+                note=_infer_placeholder_semantic_note(entry.src, entry.note),
                 source=entry.source,
             )
         )

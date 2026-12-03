@@ -187,6 +187,36 @@ class TestInferenceClientsAndHealth(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(forbidden, persisted_logs)
                 self.assertNotIn(forbidden, logger.dump_text())
 
+    async def test_placeholder_missing_triggers_auto_retry_and_restores_verbatim(self) -> None:
+        logger = StructuredLogger(echo_stdout=False)
+        spec = MODEL_REGISTRY["sakura-14b"]
+        calls = 0
+
+        def _drop_then_keep(msgs: Any, temp: float, freq: float) -> str:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                # Simulate model dropping the placeholder token N01
+                return "旁边的女孩笑了起来。"
+            return "旁边的N01笑了起来。"
+
+        mock_cli = MockInferenceClient(
+            tier=spec,
+            logger=logger,
+            simulated_latency_sec=0.002,
+            custom_responder=_drop_then_keep,
+        )
+        chunk = TextChunk(index=0, text="隣のまりちゃんが笑った。", trailing_sep="\n", prev_jp_context="")
+        res = await mock_cli.translate_single_chunk(
+            session=None,
+            chunk=chunk,
+            glossary=[],
+            naming_policy=NamingPolicy.KEEP_JP_NAMES_AND_HONORIFICS,
+        )
+        self.assertTrue(res.retried)
+        self.assertEqual(res.flags, [])
+        self.assertEqual(res.text, "旁边的まりちゃん笑了起来。")
+
     def test_t4_cuda_asset_and_companion_cudart_selection(self) -> None:
         fake_releases = [
             {

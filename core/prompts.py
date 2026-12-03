@@ -93,15 +93,13 @@ def build_chat_messages(
         #   via official multi-turn chat history (user -> assistant -> user).
         if matched_glossary:
             g_lines = [
-                f"{g.src}->{g.dst} #{g.note}"
-                if (g.note and g.source != "auto")
-                else f"{g.src}->{g.dst}"
+                f"{g.src}->{g.dst} #{g.note}" if g.note else f"{g.src}->{g.dst}"
                 for g in matched_glossary
             ]
             task_section = (
-                "[Glossary]\n"
+                "根据以下术语表（可以为空）：\n"
                 + "\n".join(g_lines)
-                + f"\n\n根据以上术语表的对应关系，把下面的日文文本翻译成中文：\n{chunk_text}"
+                + f"\n将下面的日文文本根据对应关系和备注翻译成中文：\n{chunk_text}"
             )
         else:
             task_section = f"将下面的日文文本翻译成中文：\n{chunk_text}"

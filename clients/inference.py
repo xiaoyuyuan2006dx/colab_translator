@@ -15,11 +15,13 @@ from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Sequence
 from core.chunker import (
     GlossaryEntry,
     TextChunk,
+    apply_identity_placeholders,
     discover_document_name_locks,
     extract_tail_context,
     merge_glossaries,
     parse_glossary,
     resolve_chunk_glossary,
+    restore_identity_placeholders,
     split_japanese_text,
 )
 from core.config import (
@@ -115,6 +117,9 @@ class BaseInferenceClient(abc.ABC):
     ) -> ChunkTranslationResult:
         policy = parse_naming_policy(naming_policy)
         plan = resolve_chunk_glossary(chunk.text, glossary, naming_policy=policy)
+        masked_chunk_text, prompt_glossary, placeholder_pairs = apply_identity_placeholders(
+            chunk.text, plan.effective_entries
+        )
         max_tokens = compute_chunk_max_tokens(chunk.text)
         t_chunk_start = time.perf_counter()
 
@@ -128,13 +133,13 @@ class BaseInferenceClient(abc.ABC):
 
         msgs_1 = build_chat_messages(
             family=self.tier.family,
-            chunk_text=chunk.text,
-            matched_glossary=plan.effective_entries,
+            chunk_text=masked_chunk_text,
+            matched_glossary=prompt_glossary,
             prev_jp_context=chunk.prev_jp_context,
             prev_zh_context=prev_zh_context,
             naming_policy=policy,
         )
-        out_1, p_tok_1, c_tok_1, tps_1 = await self._raw_chat_completion(
+        raw_out_1, p_tok_1, c_tok_1, tps_1 = await self._raw_chat_completion(
             session=session,
             messages=msgs_1,
             temperature=temp_1,
@@ -142,11 +147,14 @@ class BaseInferenceClient(abc.ABC):
             frequency_penalty=freq_1,
             max_tokens=max_tokens,
         )
-        if prev_zh_context and len(prev_zh_context) >= 12 and out_1.startswith(prev_zh_context):
-            out_1 = out_1[len(prev_zh_context) :].lstrip()
+        if prev_zh_context and len(prev_zh_context) >= 12 and raw_out_1.startswith(prev_zh_context):
+            raw_out_1 = raw_out_1[len(prev_zh_context) :].lstrip()
+        out_1, missing_ph_1 = restore_identity_placeholders(raw_out_1, placeholder_pairs)
         qc_flags_1 = evaluate_qc_flags(
             chunk.text, out_1, protected_spans=plan.protected_spans
         )
+        if missing_ph_1:
+            qc_flags_1.append("placeholder_missing")
 
         chosen_out = out_1
         total_p_tok = p_tok_1
@@ -159,13 +167,13 @@ class BaseInferenceClient(abc.ABC):
             retried = True
             msgs_2 = build_chat_messages(
                 family=self.tier.family,
-                chunk_text=chunk.text,
-                matched_glossary=plan.effective_entries,
+                chunk_text=masked_chunk_text,
+                matched_glossary=prompt_glossary,
                 prev_jp_context="",
                 prev_zh_context="",
                 naming_policy=policy,
             )
-            out_2, p_tok_2, c_tok_2, tps_2 = await self._raw_chat_completion(
+            raw_out_2, p_tok_2, c_tok_2, tps_2 = await self._raw_chat_completion(
                 session=session,
                 messages=msgs_2,
                 temperature=self.decode_cfg.retry_temperature,
@@ -173,9 +181,12 @@ class BaseInferenceClient(abc.ABC):
                 frequency_penalty=self.decode_cfg.retry_frequency_penalty,
                 max_tokens=max_tokens,
             )
+            out_2, missing_ph_2 = restore_identity_placeholders(raw_out_2, placeholder_pairs)
             qc_flags_2 = evaluate_qc_flags(
                 chunk.text, out_2, protected_spans=plan.protected_spans
             )
+            if missing_ph_2:
+                qc_flags_2.append("placeholder_missing")
             total_p_tok += p_tok_2
             total_c_tok += c_tok_2
             if out_2 and len(qc_flags_2) <= len(qc_flags_1):
@@ -870,6 +881,8 @@ class MockInferenceClient(BaseInferenceClient):
         # Extract target Japanese chunk text
         if "【待翻译日文】\n" in user_msg:
             jp_chunk = user_msg.split("【待翻译日文】\n", 1)[1]
+        elif "将下面的日文文本根据对应关系和备注翻译成中文：\n" in user_msg:
+            jp_chunk = user_msg.split("将下面的日文文本根据对应关系和备注翻译成中文：\n", 1)[1]
         elif "把下面的日文文本翻译成中文：\n" in user_msg:
             jp_chunk = user_msg.split("把下面的日文文本翻译成中文：\n", 1)[1]
         elif "将下面的日文文本翻译成中文：\n" in user_msg:

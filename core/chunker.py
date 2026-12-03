@@ -691,6 +691,100 @@ def resolve_chunk_glossary(
     )
 
 
+_FULLWIDTH_ASCII_TRANS = str.maketrans(
+    "ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺ"
+    "ａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ"
+    "０１２３４５６７８９",
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+)
+
+
+def apply_identity_placeholders(
+    chunk_text: str,
+    entries: Sequence[GlossaryEntry],
+) -> Tuple[str, List[GlossaryEntry], List[Tuple[str, str]]]:
+    """Replace `src == dst` non-ASCII locked JP names/honorifics with collision-free ASCII tokens (N01, N02...).
+
+    Prevents JP->ZH models (especially Sakura v1.0) from forcibly translating or mutating locked Japanese names.
+    Returns `(masked_chunk_text, rewritten_glossary, placeholder_pairs)` where `placeholder_pairs` is `[(token, orig)]`.
+    """
+    if not chunk_text or not entries:
+        return chunk_text, list(entries), []
+
+    identity_entries: List[GlossaryEntry] = []
+    other_entries: List[GlossaryEntry] = []
+    for entry in entries:
+        is_identity_non_ascii = (
+            bool(entry.src)
+            and entry.src == entry.dst
+            and any(ord(ch) > 127 for ch in entry.src)
+        )
+        if is_identity_non_ascii:
+            identity_entries.append(entry)
+        else:
+            other_entries.append(entry)
+
+    if not identity_entries:
+        return chunk_text, list(entries), []
+
+    identity_entries.sort(key=lambda item: (-len(item.src), item.src))
+    working_text = chunk_text
+    placeholder_pairs: List[Tuple[str, str]] = []
+    rewritten_glossary: List[GlossaryEntry] = list(other_entries)
+    counter = 1
+
+    for entry in identity_entries:
+        if entry.src not in working_text:
+            continue
+        while True:
+            token = f"N{counter:02d}"
+            counter += 1
+            if token not in working_text and token not in chunk_text:
+                break
+        working_text = working_text.replace(entry.src, token)
+        placeholder_pairs.append((token, entry.src))
+        rewritten_glossary.append(
+            GlossaryEntry(
+                src=token,
+                dst=token,
+                note=entry.note or "人名",
+                source=entry.source,
+            )
+        )
+
+    return working_text, rewritten_glossary, placeholder_pairs
+
+
+def restore_identity_placeholders(
+    translated_text: str,
+    placeholder_pairs: Sequence[Tuple[str, str]],
+) -> Tuple[str, List[str]]:
+    """Restore ASCII placeholders back to verbatim Japanese originals and report any missing tokens."""
+    if not translated_text or not placeholder_pairs:
+        return translated_text, []
+
+    restored = translated_text
+    missing: List[str] = []
+    for token, original in placeholder_pairs:
+        # Match ASCII `N01` as well as accidental fullwidth `Ｎ０１`
+        fw_token = token.translate(
+            str.maketrans(
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+                "ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺ０１２３４５６７８９",
+            )
+        )
+        if token in restored:
+            restored = restored.replace(token, original)
+        elif fw_token in restored:
+            restored = restored.replace(fw_token, original)
+        elif original in restored:
+            # Model or custom responder already preserved original verbatim
+            continue
+        else:
+            missing.append(token)
+    return restored, missing
+
+
 def extract_tail_context(text: str, max_chars: int = 150) -> str:
     """Extract clean trailing context aligned to sentence/newline boundary."""
     cleaned = (text or "").strip()

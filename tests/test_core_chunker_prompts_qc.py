@@ -6,6 +6,7 @@ import unittest
 
 from core.chunker import (
     GlossaryEntry,
+    apply_identity_placeholders,
     build_jp_name_lock_entries,
     discover_document_name_locks,
     extract_jp_name_honorific_candidates,
@@ -13,6 +14,7 @@ from core.chunker import (
     parse_glossary,
     reconstruct_chunks_text,
     resolve_chunk_glossary,
+    restore_identity_placeholders,
     split_japanese_text,
 )
 from core.config import DECODE_BASELINE, NamingPolicy
@@ -196,6 +198,36 @@ class TestChunkerAndNamingPolicy(unittest.TestCase):
         self.assertEqual(map2.get("手毬"), "手毬")
         self.assertEqual(map2.get("まり"), "まり")
 
+    def test_identity_placeholder_shield_and_restore(self) -> None:
+        src = "隣のまりちゃんと手毬さんは、ことねに笑顔を見せた。"
+        entries = [
+            GlossaryEntry(src="まりちゃん", dst="まりちゃん", note="", source="auto"),
+            GlossaryEntry(src="手毬さん", dst="手毬さん", note="", source="auto"),
+            GlossaryEntry(src="ことね", dst="ことね", note="女性角色", source="manual"),
+            GlossaryEntry(src="笑顔", dst="笑容", note="名词", source="manual"),
+        ]
+        masked, rewritten, pairs = apply_identity_placeholders(src, entries)
+        # All locked JP names must be replaced by ASCII tokens; non-identity glossary stays intact
+        for jp_name in ("まりちゃん", "手毬さん", "ことね"):
+            self.assertNotIn(jp_name, masked)
+        self.assertEqual(len(pairs), 3)
+        rewritten_map = {e.src: (e.dst, e.note) for e in rewritten}
+        self.assertEqual(rewritten_map["笑顔"], ("笑容", "名词"))
+        for tok, orig in pairs:
+            self.assertEqual(rewritten_map[tok][0], tok)
+
+        # Normal restore + fullwidth tolerance + missing detection
+        fake_zh = f"旁边的{pairs[0][0]}和{pairs[1][0]}对{pairs[2][0]}露出了笑容。"
+        restored, missing = restore_identity_placeholders(fake_zh, pairs)
+        self.assertEqual(missing, [])
+        for jp_name in ("まりちゃん", "手毬さん", "ことね"):
+            self.assertIn(jp_name, restored)
+
+        # Missing placeholder must be reported for QC auto-retry
+        broken_zh = f"旁边的{pairs[0][0]}露出了笑容。"
+        _, missing2 = restore_identity_placeholders(broken_zh, pairs)
+        self.assertEqual(len(missing2), 2)
+
 
 class TestModelPromptsAndMaskedQC(unittest.TestCase):
     def test_three_model_family_prompts_and_sakura_system_invariance(self) -> None:
@@ -218,7 +250,8 @@ class TestModelPromptsAndMaskedQC(unittest.TestCase):
             self.assertEqual(sakura_serial[1], {"role": "user", "content": "将下面的日文文本翻译成中文：\n前文JP"})
             self.assertEqual(sakura_serial[2], {"role": "assistant", "content": "前文ZH"})
             self.assertIn(
-                "[Glossary]\n高松燈ちゃん->高松燈ちゃん\n美鈴->美铃 #女主角\n\n根据以上术语表的对应关系，把下面的日文文本翻译成中文：\n高松燈ちゃんと美鈴",
+                "根据以下术语表（可以为空）：\n高松燈ちゃん->高松燈ちゃん #保留日文原名与称呼\n美鈴->美铃 #女主角\n"
+                "将下面的日文文本根据对应关系和备注翻译成中文：\n高松燈ちゃんと美鈴",
                 sakura_serial[3]["content"],
             )
             self.assertNotIn("【前文参考语境", sakura_serial[3]["content"])

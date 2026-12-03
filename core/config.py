@@ -204,6 +204,7 @@ class DecodeConfig:
         "\n【前文语境",
         "\n【前文参考语境",
         "\n[Glossary]",
+        "\n根据以下术语表",
     )
 
 

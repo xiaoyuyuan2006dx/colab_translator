@@ -232,6 +232,37 @@ class TestChunkerAndNamingPolicy(unittest.TestCase):
         _, missing2 = restore_identity_placeholders(broken_zh, pairs)
         self.assertEqual(len(missing2), 2)
 
+    def test_hiragana_prefix_stripping_and_common_noun_bare_lock_guard(self) -> None:
+        doc = (
+            "#藤田ことね\n"
+            "そんなことちゃんと、それではことちゃん。弁明することちゃん。\n"
+            "不意打ちを受けたことちゃん。再びことちゃんの指。\n"
+            "これはこれだから。とことちゃんは言って、変態さんだと笑った。\n"
+            "あの日以来、わたしがすることを忘れない。ななみちゃん。はるかちゃん、ともかちゃんもいた。"
+        )
+        doc_locks = discover_document_name_locks(
+            doc, [], NamingPolicy.KEEP_JP_NAMES_AND_HONORIFICS
+        )
+        doc_lock_srcs = {e.src for e in doc_locks}
+        # Everyday noun `こと` must NOT be propagated as a bare stem; real 3-char names stay intact
+        self.assertNotIn("こと", doc_lock_srcs)
+        self.assertNotIn("変態", doc_lock_srcs)
+        self.assertIn("ななみ", doc_lock_srcs)
+        self.assertIn("はるか", doc_lock_srcs)
+        self.assertIn("ともか", doc_lock_srcs)
+
+        plan = resolve_chunk_glossary(doc, doc_locks, NamingPolicy.KEEP_JP_NAMES_AND_HONORIFICS)
+        auto_srcs = {e.src for e in plan.auto_entries}
+        self.assertIn("ことちゃん", auto_srcs)
+        self.assertNotIn("こと", auto_srcs)
+        self.assertNotIn("変態さん", auto_srcs)
+        for bad in ("そんなことちゃん", "それではことちゃん", "することちゃん", "けたことちゃん", "びことちゃん", "とことちゃん"):
+            self.assertNotIn(bad, auto_srcs)
+
+        masked, _, _ = apply_identity_placeholders(doc, plan.effective_entries)
+        self.assertIn("#藤田ことね", masked)
+        self.assertIn("わたしがすることを忘れない", masked)
+
 
 class TestModelPromptsAndMaskedQC(unittest.TestCase):
     def test_three_model_family_prompts_and_sakura_system_invariance(self) -> None:
@@ -281,6 +312,16 @@ class TestModelPromptsAndMaskedQC(unittest.TestCase):
             family="murasaki",
             chunk_text="高松燈ちゃん",
             matched_glossary=entries,
+            prev_jp_context="前文JP",
+            prev_zh_context="",
+            naming_policy=NamingPolicy.KEEP_JP_NAMES_AND_HONORIFICS,
+        )
+        mura_serial = build_chat_messages(
+            family="murasaki",
+            chunk_text="高松燈ちゃん",
+            matched_glossary=entries,
+            prev_jp_context="前文JP",
+            prev_zh_context="前文ZH",
             naming_policy=NamingPolicy.KEEP_JP_NAMES_AND_HONORIFICS,
         )
         mura_zh = build_chat_messages(
@@ -290,6 +331,10 @@ class TestModelPromptsAndMaskedQC(unittest.TestCase):
             naming_policy=NamingPolicy.ZH_LOCALIZED,
         )
         self.assertIn("一律原样保留日文原文", mura_keep[0]["content"])
+        self.assertNotIn("前文JP", mura_keep[1]["content"])
+        self.assertNotIn("【前文语境", mura_keep[1]["content"])
+        self.assertIn("前文JP", mura_serial[1]["content"])
+        self.assertIn("前文ZH", mura_serial[1]["content"])
         self.assertNotIn("一律原样保留日文原文", mura_zh[0]["content"])
 
         hymt_msgs = build_chat_messages(

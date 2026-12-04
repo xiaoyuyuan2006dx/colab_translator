@@ -63,12 +63,12 @@ def build_chat_messages(
 
     if family == "murasaki":
         blocks: List[str] = []
+        # Parallel mode (prev_zh_context == ""): do NOT inject raw JP context, otherwise 4B models
+        # re-translate the trailing sentences of the previous chunk and produce duplicated paragraphs.
         if prev_jp_context and prev_zh_context:
             blocks.append(
                 f"【前文语境（只读勿重译）】\n原文：{prev_jp_context}\n译文：{prev_zh_context}"
             )
-        elif prev_jp_context:
-            blocks.append(f"【前文语境（只读勿重译）】\n{prev_jp_context}")
 
         if matched_glossary:
             g_lines = [

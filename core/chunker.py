@@ -97,7 +97,7 @@ _KATAKANA_NAME_HONORIFIC_RE = re.compile(
 # 3) Boundary-anchored Hiragana name stem (2..6 chars) + honorific suffix
 # Matches after line start, whitespace/punctuation, Kanji/Katakana+particle (e.g. 私はことねちゃん / 隣のまりちゃん), or Kanji/Katakana not followed by a particle
 _HIRAGANA_NAME_HONORIFIC_RE = re.compile(
-    rf"(?:^|(?<=[\s「」『』（）()、。！？…—・])|(?<=[一-龥々ヶァ-ヴー][はがをにのへともでや])|(?<=[一-龥々ヶァ-ヴー])(?![はがをにのへともでや]))"
+    rf"(?:^|(?<=[\s「」『』｢｣（）()、。！？…—・])|(?<=[一-龥々ヶァ-ヴー][はがをにのへともでや])|(?<=[一-龥々ヶァ-ヴー])(?![はがをにのへともでや]))"
     rf"(?P<stem>[ぁ-ん]{{2,6}})(?P<suffix>{_SUFFIX_ALT}){_SUFFIX_COMPOUND_GUARD}"
 )
 
@@ -166,6 +166,8 @@ _KANJI_NON_NAME_STEMS: Set[str] = {
     "相手",
     "生徒",
     "学生",
+    "変態",
+    "馬鹿",
 }
 
 # Classical / colloquial negative verb stems ending with `-さん` (e.g. 許さん, 逃さん, 渡さん)
@@ -324,6 +326,90 @@ _HIRAGANA_NON_NAME_STEMS: Set[str] = {
     "かく",
 }
 
+# Unambiguous multi-character grammatical prefixes that can cling to a hiragana name before an honorific
+# (e.g. そんなことちゃん, それではことちゃん, 弁明することちゃん, 受けたことちゃん).
+_HIRAGANA_GRAMMATICAL_PREFIXES: Tuple[str, ...] = (
+    "それでは",
+    "そのまま",
+    "このまま",
+    "こんなに",
+    "そんなに",
+    "あんなに",
+    "どんなに",
+    "やっぱり",
+    "やはり",
+    "そんな",
+    "こんな",
+    "あんな",
+    "どんな",
+    "きっと",
+    "たぶん",
+    "ある",
+    "する",
+    "した",
+    "けた",
+    "った",
+    "てた",
+    "いた",
+    "えた",
+    "めて",
+    "みて",
+    "して",
+    "って",
+    "への",
+    "から",
+    "まで",
+    "より",
+    "だけ",
+    "しか",
+    "でも",
+)
+
+# Single-char particles/okurigana stripped ONLY when the remainder already appears as a clean stem or follows Kanji okurigana
+_HIRAGANA_SINGLE_PREFIX_CHARS: Set[str] = {
+    "と",
+    "び",
+    "な",
+    "の",
+    "に",
+    "を",
+    "は",
+    "が",
+    "へ",
+    "で",
+    "や",
+    "も",
+}
+
+# High-frequency everyday hiragana nouns that may be kept WITH an honorific (e.g. ことちゃん)
+# but MUST NOT be propagated or dual-locked as bare stems (which would corrupt everyday こと / 藤田ことね).
+_HIRAGANA_COMMON_NOUN_NO_BARE_LOCK: Set[str] = {
+    "こと",
+    "もの",
+    "ひと",
+    "とき",
+    "とこ",
+    "ところ",
+    "ため",
+    "わけ",
+    "はず",
+    "ほう",
+    "まま",
+    "うち",
+    "あと",
+    "まえ",
+    "なか",
+    "そと",
+    "うえ",
+    "した",
+    "ここ",
+    "そこ",
+    "これ",
+    "それ",
+    "あれ",
+    "どれ",
+}
+
 
 def parse_glossary(raw_glossary: str, source: str = "manual") -> List[GlossaryEntry]:
     """Parse glossary lines (`原文=译文=备注`, `#` comments ignored, `src->dst #note` also supported)."""
@@ -472,11 +558,54 @@ def _extract_jp_name_honorific_occurrences(
             continue
         _record(start, end, stem + suffix, stem, suffix)
 
-    # 3. Boundary-anchored Hiragana stems + honorifics
+    # 3. Boundary-anchored Hiragana stems + honorifics (with prefix noise stripping)
+    raw_hiragana_matches: List[Tuple[int, int, str, str, bool]] = []
+    clean_hiragana_stems: Set[str] = set()
     for m in _HIRAGANA_NAME_HONORIFIC_RE.finditer(chunk_text):
         stem = m.group("stem")
         suffix = m.group("suffix")
         start, end = m.span("stem")[0], m.span("suffix")[1]
+        had_prefix_strip = False
+        # Strip unambiguous multi-char grammatical prefixes (longest-first) while keeping stem len >= 2
+        changed = True
+        while changed:
+            changed = False
+            for pref in _HIRAGANA_GRAMMATICAL_PREFIXES:
+                if stem.startswith(pref) and len(stem) - len(pref) >= 2:
+                    stem = stem[len(pref) :]
+                    start += len(pref)
+                    had_prefix_strip = True
+                    changed = True
+                    break
+        if stem in _HIRAGANA_NON_NAME_STEMS:
+            continue
+        # Record whether this occurrence began cleanly at punctuation/whitespace/line-start
+        at_clean_boundary = (
+            start == 0
+            or chunk_text[start - 1] in " \t\r\n「」『』（）()、。！？…—・｢｣"
+        )
+        if at_clean_boundary and not had_prefix_strip and len(stem) >= 2:
+            clean_hiragana_stems.add(stem)
+        raw_hiragana_matches.append((start, end, stem, suffix, at_clean_boundary))
+
+    for start, end, stem, suffix, _ in raw_hiragana_matches:
+        # Strip single leading particle/okurigana ONLY if backed by Kanji okurigana (e.g. 再びことちゃん)
+        # or an already-observed clean stem in the same text (e.g. とことちゃん / なことちゃん -> ことちゃん).
+        if len(stem) >= 3 and stem[0] in _HIRAGANA_SINGLE_PREFIX_CHARS:
+            tail = stem[1:]
+            preceded_by_kanji = start > 0 and bool(re.match(r"[一-龥々ヶ]", chunk_text[start - 1]))
+            quote_particle_to = (
+                stem[0] == "と"
+                and start > 0
+                and chunk_text[start - 1] in "。」』｣！？…"
+            )
+            if (
+                tail in clean_hiragana_stems
+                or quote_particle_to
+                or (preceded_by_kanji and stem[0] in ("び", "な", "と"))
+            ):
+                stem = tail
+                start += 1
         if stem in _HIRAGANA_NON_NAME_STEMS:
             continue
         _record(start, end, stem + suffix, stem, suffix)
@@ -521,7 +650,11 @@ def discover_document_name_locks(
     manual_src_set = {entry.src for entry in manual_entries if entry.source != "auto" and entry.src}
     discovered: dict[str, GlossaryEntry] = {}
     for _, _, _, stem, _ in _extract_jp_name_honorific_occurrences(full_text):
-        if len(stem) >= 2 and stem not in manual_src_set:
+        if (
+            len(stem) >= 2
+            and stem not in manual_src_set
+            and stem not in _HIRAGANA_COMMON_NOUN_NO_BARE_LOCK
+        ):
             discovered.setdefault(
                 stem,
                 GlossaryEntry(
@@ -603,8 +736,13 @@ def resolve_chunk_glossary(
                                     source="auto",
                                 ),
                             )
-                        # Dual-lock bare stem (len>=2) so bare mentions in the same chunk stay untranslated
-                        if len(stem) >= 2 and _can_emit_auto(stem):
+                        # Dual-lock bare stem (len>=2) so bare mentions in the same chunk stay untranslated,
+                        # except high-frequency everyday hiragana nouns like こと/もの/ひと.
+                        if (
+                            len(stem) >= 2
+                            and stem not in _HIRAGANA_COMMON_NOUN_NO_BARE_LOCK
+                            and _can_emit_auto(stem)
+                        ):
                             auto_map.setdefault(
                                 stem,
                                 GlossaryEntry(

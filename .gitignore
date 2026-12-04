@@ -5,3 +5,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .DS_Store
+bench_input*.txt
+colab_benchmark.ipynb
+scripts/colab_benchmark.py
+benchmark_results/

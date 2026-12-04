@@ -353,6 +353,18 @@ class TestInferenceClientsAndHealth(unittest.IsolatedAsyncioTestCase):
             self.assertIn("--no-mmap", cmd)
             self.assertIn("--metrics", cmd)
 
+            # Modern llama.cpp b12977+ bracketed `--[no-]mmap` / `--[no-]warmup` syntax
+            fake_help.return_value = "--flash-attn [on|off|auto] --jinja -ctk --[no-]mmap --[no-]warmup --metrics"
+            cmd_modern = build_llama_server_cmd(
+                server_bin=Path("/tmp/llama-server"),
+                model_path=Path("/tmp/model.gguf"),
+                spec=spec,
+                port=18080,
+                ld_library_path="/usr/local/cuda/lib64",
+            )
+            self.assertIn("--no-mmap", cmd_modern)
+            self.assertIn("--no-warmup", cmd_modern)
+
             # Older binary without --no-mmap in --help should omit it cleanly
             fake_help.return_value = "--flash-attn on|off --jinja --cache-type-k --metrics"
             cmd_old = build_llama_server_cmd(
@@ -363,6 +375,7 @@ class TestInferenceClientsAndHealth(unittest.IsolatedAsyncioTestCase):
                 ld_library_path="/usr/local/cuda/lib64",
             )
             self.assertNotIn("--no-mmap", cmd_old)
+            self.assertNotIn("--no-warmup", cmd_old)
 
     def test_start_async_warmup_uses_local_opener_and_handles_errors(self) -> None:
         logger = StructuredLogger(echo_stdout=False)

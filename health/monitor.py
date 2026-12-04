@@ -804,8 +804,10 @@ def build_llama_server_cmd(
         cmd.append("--jinja")
     if "--cache-type-k" in help_text or "-ctk" in help_text or not help_text:
         cmd.extend(["-ctk", "q8_0", "-ctv", "q8_0"])
-    if "--no-mmap" in help_text or not help_text:
+    if re.search(r"--(?:\[no-\]|no-)mmap\b", help_text) or not help_text:
         cmd.append("--no-mmap")
+    if re.search(r"--(?:\[no-\]|no-)warmup\b", help_text):
+        cmd.append("--no-warmup")
     cmd.append("--metrics")
     return cmd
 
@@ -990,11 +992,10 @@ def launch_and_wait_llama_server(
 
 
 def ensure_python_dependencies(logger: StructuredLogger) -> None:
-    """Install missing runtime Python packages in Colab and enable HF_HUB_ENABLE_HF_TRANSFER=1."""
+    """Install missing runtime Python packages in Colab and enable HF_XET_HIGH_PERFORMANCE=1."""
     t0 = time.perf_counter()
     required = {
         "huggingface_hub": "huggingface_hub>=0.24.0",
-        "hf_transfer": "hf_transfer>=0.1.8",
         "gradio": "gradio>=4.44.0",
         "httpx": "httpx>=0.27.0",
     }
@@ -1004,12 +1005,13 @@ def ensure_python_dependencies(logger: StructuredLogger) -> None:
     if missing_specs:
         logger.log("DEPS", f"正在安装缺失依赖: {', '.join(missing_specs)}")
         subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", *missing_specs])
-    os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
+    os.environ.pop("HF_HUB_ENABLE_HF_TRANSFER", None)
+    os.environ["HF_XET_HIGH_PERFORMANCE"] = "1"
     elapsed = time.perf_counter() - t0
     logger.log(
         "DEPS",
         f"依赖就绪 (installed={len(missing_specs)}, cached={len(required) - len(missing_specs)}) | "
-        f"HF_HUB_ENABLE_HF_TRANSFER=1 | 耗时 {elapsed:.2f}s",
+        f"HF_XET_HIGH_PERFORMANCE=1 | 耗时 {elapsed:.2f}s",
     )
 
 

@@ -1,8 +1,8 @@
 # Project Handoff
 
-- **Updated**: 2026-12-03 16:52
-- **Branch / Git**: `main...origin/main`（工作区干净；`test` 与 `origin/test` 均对齐 `main` @ `6f3712e`）
-- **Status**: `Production Ready (26/26 Offline Tests Passed; Colab T4 Baseline #1 Verified; Next: Speedup & Multi-Model Benchmarks)`
+- **Updated**: 2026-12-04 22:40
+- **Branch / Git**: `main` 与 `test` 对齐（已合入冷启动优化、平假名人名锁定去误伤、Murasaki 并发防重译与实测基准文档）
+- **Status**: `Production Ready (29/29 Offline Tests Passed; Colab T4 Multi-Model Round 3 Verified: 0/17 Retries, up to 225.5 chars/s)`
 
 ## 1. 项目定位与当前阶段
 - **项目定位**：`TaroColabTrans` — 面向 Google Colab T4 与本地离线 Mock 模式的日译中 ACGN / 百合同人私密翻译工作台。
@@ -53,5 +53,6 @@
   - 保持 `main` 与 `test` 分支可用及 26/26 离线单测全部通过。
 
 ## 5. 交接日志 (Latest 5)
+- **2026-12-04 22:40**：完成 Colab T4 三轮全链路压测与根因修复（`build_llama_server_cmd` 兼容 `--mmap`/`--[no-]mmap`/`--no-warmup`、`HF_XET_HIGH_PERFORMANCE=1`、`core/chunker.py` 平假名前缀剥离与日常名词裸词干屏蔽、`core/prompts.py` 移除 `Murasaki` 并发裸前文）；Round 3 实测 5,567 字同源文本全线 `0/17` 重试（`murasaki-4b` `24.61s` / `225.5 chars/s`、`sakura-7b` `31.94s` / `173.8 chars/s`、`sakura-14b` `64.92s` / `85.5 chars/s`），新增 `docs/BENCHMARK_AND_COMPARISON.md` 并合入 `main`（29/29 离线单测通过）。
 - **2026-12-03 16:52** (`6f3712e`)：完成 UI/防卡顿后台遥测、Sakura v1.0 防漏译与占位符人名保护、20m 硬倒计时看门狗、双文档拆分及 `main` 合流（26/26 离线单测通过）；采集 Colab T4 `sakura-14b / serial` 基线（冷启动 `229.54s`，翻译 `368.50s` @ `27.1 chars/s`），明确保留 QC 重翻并将下轮重点锁定为冷启动提速与多模型×并发对比。
 - **2026-12-03 16:15**：完成正式版交接基线建立（五标签页工作台、Colab 实测通过、`main` 与 `test` 对齐、`README.md` + `docs/USAGE.md` 就绪）。

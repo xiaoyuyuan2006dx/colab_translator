@@ -804,7 +804,7 @@ def build_llama_server_cmd(
         cmd.append("--jinja")
     if "--cache-type-k" in help_text or "-ctk" in help_text or not help_text:
         cmd.extend(["-ctk", "q8_0", "-ctv", "q8_0"])
-    if re.search(r"--(?:\[no-\]|no-)mmap\b", help_text) or not help_text:
+    if re.search(r"--(?:\[no-\]|no-)?mmap\b", help_text) or not help_text:
         cmd.append("--no-mmap")
     if re.search(r"--(?:\[no-\]|no-)warmup\b", help_text):
         cmd.append("--no-warmup")

@@ -1246,7 +1246,73 @@ class WorkbenchController:
         merged_text = f"{base}\n{appended_block}" if base else appended_block
         return (
             merged_text,
-            f"✅ 新增 **{len(candidates)}** 条候选人名（可直接修改中间列译名或删除误检）",
+            gr.update(
+                value=f"✅ 新增 **{len(candidates)}** 条候选人名（可直接修改中间列译名或删除误检）",
+                visible=True,
+            ),
+        )
+
+    def scan_candidate_names_for_book(
+        self,
+        book_file: Any,
+        selected_chapters: Optional[Sequence[str]],
+        work_id: str,
+        existing_extra_text: str = "",
+    ) -> Tuple[str, Any]:
+        """Scan uploaded .txt/.epub (selected chapters or full book) for candidate character names."""
+        file_path = getattr(book_file, "name", book_file)
+        if not file_path:
+            return (
+                existing_extra_text or "",
+                gr.update(value="⚠️ 请先上传日文原书后再扫描。", visible=True),
+            )
+        try:
+            book: ParsedBook = parse_book_file(str(file_path))
+        except Exception as exc:
+            return (
+                existing_extra_text or "",
+                gr.update(value=f"⚠️ 解析原书失败：{exc}", visible=True),
+            )
+        selected_set = set(selected_chapters or [])
+        target_chapters = (
+            [ch for ch in book.chapters if ch.title in selected_set]
+            if selected_set
+            else list(book.chapters)
+        )
+        combined_text = "\n\n".join(ch.text for ch in target_chapters if ch.text)
+        if not combined_text.strip():
+            return (
+                existing_extra_text or "",
+                gr.update(value="⚠️ 所选章节为空，未扫描到文本。", visible=True),
+            )
+        profile = (
+            self.glossary_store.get_work(work_id)
+            or self.glossary_store.ensure_default_work()
+        )
+        existing_extra = parse_glossary(existing_extra_text or "", source="manual")
+        existing_all = merge_glossaries(existing_extra, profile.entries)
+        candidates = extract_candidate_glossary_entries(
+            combined_text,
+            existing_entries=existing_all,
+            max_candidates=24,
+        )
+        if not candidates:
+            return (
+                existing_extra_text or "",
+                gr.update(
+                    value="ℹ️ 未发现新的候选人名（已有条目均在作品库或临时表中）。",
+                    visible=True,
+                ),
+            )
+        appended_block = format_glossary_entries(candidates)
+        base = (existing_extra_text or "").strip()
+        merged_text = f"{base}\n{appended_block}" if base else appended_block
+        return (
+            merged_text,
+            gr.update(
+                value=f"✅ 新增 **{len(candidates)}** 条候选人名（可直接修改中间列译名或删除误检）",
+                visible=True,
+            ),
         )
 
     def format_runtime_overview(self, incognito: bool = False) -> str:
@@ -2055,12 +2121,14 @@ def build_gradio_app(controller: WorkbenchController) -> Any:
                             )
                         with gr.Column(elem_classes=["acgn-rail-section"]):
                             with gr.Accordion("＋ 临时补充术语（高于作品库）", open=False):
-                                scan_names_btn = gr.Button(
-                                    "🔍 扫描候选人名",
-                                    variant="secondary",
-                                    size="sm",
-                                )
-                                scan_names_status_md = gr.Markdown("")
+                                with gr.Row(elem_classes=["acgn-chap-head"]):
+                                    gr.Markdown("原文=译文=备注", elem_classes=["acgn-sec-title"])
+                                    scan_names_btn = gr.Button(
+                                        "🔍 扫描人名",
+                                        variant="secondary",
+                                        size="sm",
+                                    )
+                                scan_names_status_md = gr.Markdown("", visible=False)
                                 extra_glossary_box = gr.Textbox(
                                     show_label=False,
                                     placeholder="先輩=学姐=临时覆盖\n高松燈=高松燈=原名锁定",
@@ -2200,8 +2268,17 @@ def build_gradio_app(controller: WorkbenchController) -> Any:
                             book_yuri_alert_chk = gr.Checkbox(
                                 value=True, label="百合同人“他”字误译告警"
                             )
+                            with gr.Row(elem_classes=["acgn-chap-head"]):
+                                gr.Markdown("整书临时补充术语", elem_classes=["acgn-sec-title"])
+                                book_scan_names_btn = gr.Button(
+                                    "🔍 扫描人名",
+                                    variant="secondary",
+                                    size="sm",
+                                )
+                            book_scan_names_status_md = gr.Markdown("", visible=False)
                             book_extra_glossary_box = gr.Textbox(
-                                label="整书临时补充术语",
+                                show_label=False,
+                                placeholder="先輩=学姐=临时覆盖\n高松燈=高松燈=原名锁定",
                                 lines=3,
                                 elem_classes=["acgn-solid-input"],
                             )
@@ -2793,6 +2870,14 @@ def build_gradio_app(controller: WorkbenchController) -> Any:
                 retune_extra_glossary_box,
             ],
             outputs=[zh_output_box, bilingual_df, sel_chunk_info_md, sel_zh_box],
+            queue=False,
+        )
+
+        book_scan_names_btn.click(
+            fn=controller.scan_candidate_names_for_book,
+            inputs=[book_file_input, chapter_cbg, global_work_dd, book_extra_glossary_box],
+            outputs=[book_extra_glossary_box, book_scan_names_status_md],
+            show_progress="hidden",
             queue=False,
         )
 

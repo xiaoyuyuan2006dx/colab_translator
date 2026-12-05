@@ -333,7 +333,7 @@ class TestInferenceClientsAndHealth(unittest.IsolatedAsyncioTestCase):
         real_cli.last_inference_mono = real_mon._started_mono + 125.0
         bar_active = real_mon.format_status_bar()
         self.assertIn("**自动停机** `17m 后`", bar_active)
-        self.assertIn("`4/4`", bar_active)
+        self.assertIn(f"`4/{spec.parallel}`", bar_active)
 
         # Verify formatting helpers for >=1h and <1m
         self.assertEqual(RuntimeHealthMonitor._format_remaining_minutes(7080), "1h 58m 后")
@@ -353,10 +353,10 @@ class TestInferenceClientsAndHealth(unittest.IsolatedAsyncioTestCase):
             self.assertIn("--no-mmap", cmd)
             self.assertIn("--metrics", cmd)
 
-            # Modern llama.cpp b12977+ `--[no-]mmap` or `--mmap` / `--[no-]warmup` syntax
+            # Modern llama.cpp b12977+ `--[no-]mmap` or `--mmap` / `--[no-]warmup` / `--kv-unified` syntax
             for help_sample in (
-                "--flash-attn [on|off|auto] --jinja -ctk --[no-]mmap --[no-]warmup --metrics",
-                "--flash-attn [on|off|auto] --jinja -ctk --mmap --no-warmup --metrics",
+                "--flash-attn [on|off|auto] --jinja -ctk --kv-unified --[no-]mmap --[no-]warmup --metrics",
+                "--flash-attn [on|off|auto] --jinja -ctk -kvu --mmap --no-warmup --metrics",
             ):
                 fake_help.return_value = help_sample
                 cmd_modern = build_llama_server_cmd(
@@ -366,6 +366,8 @@ class TestInferenceClientsAndHealth(unittest.IsolatedAsyncioTestCase):
                     port=18080,
                     ld_library_path="/usr/local/cuda/lib64",
                 )
+                self.assertIn("-t", cmd_modern)
+                self.assertIn("--kv-unified", cmd_modern)
                 self.assertIn("--no-mmap", cmd_modern)
                 self.assertIn("--no-warmup", cmd_modern)
 

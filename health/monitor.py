@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import importlib.util
 import json
 import os
@@ -96,6 +97,8 @@ def inspect_llama_gpu_offload(raw_log_text: str) -> Dict[str, Any]:
 
 _GPU_SNAPSHOT_LOCK = threading.Lock()
 _GPU_SNAPSHOT_CACHE: Tuple[float, Dict[str, str]] = (0.0, {})
+_WARMUP_STATUS_LOCK = threading.Lock()
+_WARMUP_STATUS_BY_PID: Dict[int, str] = {}
 
 
 def query_gpu_snapshot(
@@ -380,9 +383,14 @@ class RuntimeHealthMonitor:
         rem_label = self._format_remaining_minutes(remain_sec)
 
         pid_val = self.server_proc.pid if self.server_proc else -1
-        alive_badge = (
-            f"🟢 存活 (PID {pid_val})" if proc_alive else f"🔴 已退出 (PID {pid_val})"
-        )
+        with _WARMUP_STATUS_LOCK:
+            warm_state = _WARMUP_STATUS_BY_PID.get(pid_val, "")
+        if proc_alive and warm_state == "warming":
+            alive_badge = f"🔥 预热中 (PID {pid_val})"
+        elif proc_alive:
+            alive_badge = f"🟢 存活 (PID {pid_val})"
+        else:
+            alive_badge = f"🔴 已退出 (PID {pid_val})"
         queue_suffix = f" (+{defer_cnt} 排队)" if defer_cnt > 0 else ""
         return (
             f"**模型** `{self.tier.tier_id}` ({self.tier.parallel}并发) ｜ "
@@ -777,6 +785,7 @@ def build_llama_server_cmd(
     except Exception:
         pass
 
+    cpu_threads = max(1, min(4, int(os.cpu_count() or 2)))
     cmd = [
         str(server_bin),
         "-m",
@@ -787,6 +796,8 @@ def build_llama_server_cmd(
         str(port),
         "-ngl",
         "999",
+        "-t",
+        str(cpu_threads),
         "-np",
         str(spec.parallel),
         "-c",
@@ -804,6 +815,8 @@ def build_llama_server_cmd(
         cmd.append("--jinja")
     if "--cache-type-k" in help_text or "-ctk" in help_text or not help_text:
         cmd.extend(["-ctk", "q8_0", "-ctv", "q8_0"])
+    if re.search(r"--kv-unified\b|-kvu\b", help_text):
+        cmd.append("--kv-unified")
     if re.search(r"--(?:\[no-\]|no-)?mmap\b", help_text) or not help_text:
         cmd.append("--no-mmap")
     if re.search(r"--(?:\[no-\]|no-)warmup\b", help_text):
@@ -816,12 +829,17 @@ def _start_async_warmup(
     proc: subprocess.Popen[Any],
     port: int,
     logger: StructuredLogger,
-    timeout_sec: float = 20.0,
+    timeout_sec: float = 45.0,
 ) -> threading.Thread:
     """Run non-blocking `max_tokens=1` warmup on a background daemon thread so WebUI starts immediately."""
+    pid_val = getattr(proc, "pid", -1)
+    with _WARMUP_STATUS_LOCK:
+        _WARMUP_STATUS_BY_PID[pid_val] = "warming"
 
     def _worker() -> None:
         if proc.poll() is not None:
+            with _WARMUP_STATUS_LOCK:
+                _WARMUP_STATUS_BY_PID[pid_val] = "exited"
             return
         t_warm = time.perf_counter()
         warmup_payload = json.dumps(
@@ -842,12 +860,16 @@ def _start_async_warmup(
             with _LOCAL_HTTP_OPENER.open(warmup_req, timeout=max(2.0, float(timeout_sec))) as warm_resp:
                 _ = warm_resp.read()
             warm_elapsed = time.perf_counter() - t_warm
+            with _WARMUP_STATUS_LOCK:
+                _WARMUP_STATUS_BY_PID[pid_val] = "ready"
             logger.log(
                 "LOAD",
                 f"CUDA 算子与 KV Cache 后台预热完成 (max_tokens=1) | 预热耗时 {warm_elapsed:.2f}s",
             )
         except Exception as warm_exc:
             warm_elapsed = time.perf_counter() - t_warm
+            with _WARMUP_STATUS_LOCK:
+                _WARMUP_STATUS_BY_PID[pid_val] = "warn"
             if proc.poll() is not None:
                 logger.log(
                     "LOAD",
@@ -967,11 +989,11 @@ def launch_and_wait_llama_server(
                             f"WARN | 仅部分层卸载至 GPU ({off_cnt}/{tot_cnt})，存在 CPU 回退层，吞吐将明显下降",
                         )
 
-                    # Trigger non-blocking background warmup so WebUI launch isn't stalled by 60s
-                    _start_async_warmup(proc=proc, port=port, logger=logger, timeout_sec=20.0)
+                    # Trigger non-blocking background warmup (45s ceiling avoids leaving a ghost slot)
+                    _start_async_warmup(proc=proc, port=port, logger=logger, timeout_sec=45.0)
                     logger.log(
                         "LOAD",
-                        "已触发后台异步预热 (max_tokens=1, timeout=20s)，立即继续启动 WebUI",
+                        "已触发后台异步预热 (max_tokens=1, timeout=45s)，立即继续启动 WebUI",
                     )
                     return proc
         except urllib.error.HTTPError as http_err:
@@ -1131,14 +1153,25 @@ def bootstrap_runtime(
         )
 
     ensure_python_dependencies(logger)
-    bin_path, ld_path = ensure_llama_server_binary(
-        logger,
-        nvcc_ver=nvcc_ver,
-        driver_cuda_ver=drv_cuda_ver,
-        gpu_name=gpu_init["name"],
-        bin_cache_dir=rt_dir / "bin",
-    )
-    model_path = resolve_and_download_gguf(spec, logger, model_cache_dir=rt_dir / "models")
+    t_par_dl = time.perf_counter()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as dl_pool:
+        fut_bin = dl_pool.submit(
+            ensure_llama_server_binary,
+            logger,
+            nvcc_ver=nvcc_ver,
+            driver_cuda_ver=drv_cuda_ver,
+            gpu_name=gpu_init["name"],
+            bin_cache_dir=rt_dir / "bin",
+        )
+        fut_model = dl_pool.submit(
+            resolve_and_download_gguf,
+            spec,
+            logger,
+            model_cache_dir=rt_dir / "models",
+        )
+        bin_path, ld_path = fut_bin.result()
+        model_path = fut_model.result()
+    logger.log("INIT", f"预编译引擎与模型权重并行拉取完成 | 合计耗时 {time.perf_counter() - t_par_dl:.2f}s")
 
     vram_before = int(float(query_gpu_snapshot().get("mem_used") or 0))
     proc = launch_and_wait_llama_server(

@@ -140,8 +140,8 @@ MODEL_REGISTRY: Dict[str, ModelTierSpec] = {
             ("mradermacher/Murasaki-4B-v0.3-GGUF", "Murasaki-4B-v0.3.Q4_K_M.gguf"),
             ("mradermacher/Murasaki-4B-v0.3-i1-GGUF", "Murasaki-4B-v0.3.i1-Q4_K_M.gguf"),
         ),
-        parallel=6,
-        ctx_size=12288,
+        parallel=10,
+        ctx_size=15360,
         description="极速 5 秒档，ACGN 特化",
     ),
     "sakura-7b": ModelTierSpec(
@@ -152,7 +152,7 @@ MODEL_REGISTRY: Dict[str, ModelTierSpec] = {
         fallback_candidates=(
             ("SakuraLLM/Sakura-7B-Qwen2.5-v1.0-GGUF", "sakura-7b-qwen2.5-v1.0-q4km.gguf"),
         ),
-        parallel=6,
+        parallel=8,
         ctx_size=12288,
         description="均衡主力档，原生支持 [Glossary]",
     ),
@@ -164,8 +164,8 @@ MODEL_REGISTRY: Dict[str, ModelTierSpec] = {
         fallback_candidates=(
             ("SakuraLLM/Sakura-14B-Qwen2.5-v1.0-GGUF", "sakura-14b-qwen2.5-v1.0-q4km.gguf"),
         ),
-        parallel=4,
-        ctx_size=8192,
+        parallel=6,
+        ctx_size=9216,
         description="高文笔精翻档",
     ),
     "hymt-1.8b": ModelTierSpec(
@@ -177,7 +177,7 @@ MODEL_REGISTRY: Dict[str, ModelTierSpec] = {
             ("mradermacher/HY-MT1.5-1.8B-i1-GGUF", "HY-MT1.5-1.8B.i1-Q4_K_M.gguf"),
             ("tencent/HY-MT1.5-1.8B-GGUF", "HY-MT1.5-1.8B-Q4_K_M.gguf"),
         ),
-        parallel=6,
+        parallel=8,
         ctx_size=12288,
         description="通用翻译对照评测档",
     ),

@@ -2502,8 +2502,9 @@ def build_gradio_app(controller: WorkbenchController) -> Any:
             incog: bool,
         ):
             try:
-                last_row_count = -1
                 last_zh_snapshot: Optional[str] = None
+                last_zh_push_mono: float = 0.0
+                min_zh_push_interval_sec: float = 1.2
                 async for (
                     banner,
                     zh_txt,
@@ -2525,13 +2526,44 @@ def build_gradio_app(controller: WorkbenchController) -> Any:
                     yuri_pronoun_alert=y_alert,
                     incognito=incog,
                 ):
-                    is_final_or_changed = (
-                        bool(dd_list)
-                        or last_row_count < 0
-                        or len(t_rows) != last_row_count
-                        or zh_txt != last_zh_snapshot
+                    is_final = bool(dd_list)
+                    if is_final:
+                        last_zh_snapshot = zh_txt
+                        yield (
+                            banner,
+                            zh_txt,
+                            t_rows,
+                            gr.update(choices=dd_list, value=dd_val),
+                            s_info,
+                            s_jp,
+                            s_zh,
+                            log_txt,
+                            h_bar,
+                        )
+                        continue
+
+                    now_mono = time.monotonic()
+                    zh_changed = zh_txt != last_zh_snapshot
+                    should_push_zh = zh_changed and (
+                        last_zh_push_mono <= 0.0
+                        or (now_mono - last_zh_push_mono) >= min_zh_push_interval_sec
                     )
-                    if not is_final_or_changed:
+                    if should_push_zh:
+                        last_zh_snapshot = zh_txt
+                        last_zh_push_mono = now_mono
+                        # Mid-stream: push only banner + throttled zh_txt; skip heavy Dataframe/log DOM repaints
+                        yield (
+                            banner,
+                            zh_txt,
+                            gr.update(),
+                            gr.update(),
+                            gr.update(),
+                            gr.update(),
+                            gr.update(),
+                            gr.update(),
+                            gr.update(),
+                        )
+                    else:
                         # Lightweight heartbeat tick: update ONLY progress banner to avoid UI/proxy lag
                         yield (
                             banner,
@@ -2544,20 +2576,6 @@ def build_gradio_app(controller: WorkbenchController) -> Any:
                             gr.update(),
                             gr.update(),
                         )
-                        continue
-                    last_row_count = len(t_rows)
-                    last_zh_snapshot = zh_txt
-                    yield (
-                        banner,
-                        zh_txt,
-                        t_rows,
-                        gr.update(choices=dd_list, value=dd_val),
-                        s_info,
-                        s_jp,
-                        s_zh,
-                        log_txt,
-                        h_bar,
-                    )
             except Exception as exc:
                 # Privacy redline: log only exception class name to app_events.log
                 controller.logger.log("ERROR", f"快翻流程异常: {exc.__class__.__name__}")

@@ -603,7 +603,7 @@ class LlamaServerClient(BaseInferenceClient):
         logger: StructuredLogger,
         decode_cfg: DecodeConfig = DECODE_BASELINE,
         metrics_probe: Optional[Callable[[], Tuple[int, int, int, bool]]] = None,
-        token_read_timeout_sec: float = 30.0,
+        token_read_timeout_sec: float = 60.0,
         chunk_total_timeout_sec: float = 180.0,
         http_transport: Optional[Any] = None,
         http_client_factory: Optional[Callable[[], Any]] = None,

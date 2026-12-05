@@ -502,23 +502,48 @@ def merge_glossaries(*entry_groups: Sequence[GlossaryEntry]) -> List[GlossaryEnt
     return merged
 
 
-_STUTTER_SEP_PATTERN = r"[、,…・っッー—―\s]{0,3}"
+_STUTTER_PUNCT_CLASS = r"[、,…・っッー—―\s]"
+_STUTTER_SEP_PATTERN = rf"{_STUTTER_PUNCT_CLASS}{{0,3}}"
+_STUTTER_PREFIX_SEP_PATTERN = rf"{_STUTTER_PUNCT_CLASS}{{1,3}}"
+
+
+def _iter_stutter_matches(chunk_text: str, src: str) -> List[re.Match[str]]:
+    """Return compact regex matches where `src` appears with Japanese hesitation/stutter punctuation.
+
+    Also captures up to two boundary-anchored leading first-char stutter repetitions
+    (e.g. `こ、こと、ちゃん` or `こ、こ、ことちゃん` for `ことちゃん`) without eating into
+    preceding words like `そこ、ことちゃん`.
+    """
+    if not src or len(src) < 2 or len(src) > 16:
+        return []
+    if not any(ord(ch) > 127 for ch in src):
+        return []
+    body = _STUTTER_SEP_PATTERN.join(re.escape(ch) for ch in src)
+    prefix = (
+        rf"(?:(?<![ぁ-んァ-ヴー一-龥々ヶ]){re.escape(src[0])}"
+        rf"{_STUTTER_PREFIX_SEP_PATTERN}){{1,2}}"
+    )
+    pattern = rf"(?:{prefix})?{body}"
+    max_span = len(src) + 8
+    matches: List[re.Match[str]] = []
+    for match in re.finditer(pattern, chunk_text):
+        # Keep matched span compact so unrelated text never bridges across a long gap
+        if (match.end() - match.start()) <= max_span:
+            matches.append(match)
+    return matches
 
 
 def _find_stutter_match(chunk_text: str, src: str) -> Optional[re.Match[str]]:
-    """Return compact regex match if `src` appears with Japanese hesitation/stutter punctuation."""
-    if not src or len(src) < 2 or len(src) > 16:
-        return None
-    if not any(ord(ch) > 127 for ch in src):
-        return None
-    pattern = _STUTTER_SEP_PATTERN.join(re.escape(ch) for ch in src)
-    match = re.search(pattern, chunk_text)
-    if not match:
-        return None
-    # Keep matched span compact so unrelated text never bridges across a long gap
-    if (match.end() - match.start()) > (len(src) + 5):
-        return None
-    return match
+    """Return first compact regex match if `src` appears with Japanese hesitation/stutter punctuation."""
+    matches = _iter_stutter_matches(chunk_text, src)
+    return matches[0] if matches else None
+
+
+def _allow_stutter_masking_for_entry(entry: GlossaryEntry) -> bool:
+    """Allow stutter placeholder masking for manual/work terms and full auto-locked honorific names."""
+    if entry.source != "auto":
+        return True
+    return len(entry.src) >= 4 and entry.src.endswith(_ALL_ATTACHABLE_SUFFIXES)
 
 
 def _matches_with_stutter(chunk_text: str, src: str) -> bool:
@@ -1145,32 +1170,55 @@ def apply_identity_placeholders(
     rewritten_glossary: List[GlossaryEntry] = list(other_entries)
     counter = 1
 
-    for entry in identity_entries:
-        stutter_match: Optional[re.Match[str]] = None
-        if entry.src not in working_text:
-            if entry.source != "auto":
-                stutter_match = _find_stutter_match(working_text, entry.src)
-            if stutter_match is None:
-                continue
+    def _next_token() -> str:
+        nonlocal counter
         while True:
-            token = f"N{counter:02d}"
+            tok = f"N{counter:02d}"
             counter += 1
-            if token not in working_text and token not in chunk_text:
-                break
-        if stutter_match is not None:
-            working_text = (
-                working_text[: stutter_match.start()]
-                + token
-                + working_text[stutter_match.end() :]
-            )
-        else:
-            working_text = working_text.replace(entry.src, token)
+            if tok not in working_text and tok not in chunk_text:
+                return tok
+
+    for entry in identity_entries:
+        semantic_note = _infer_placeholder_semantic_note(entry.src, entry.note)
+
+        # 1) Mask stuttered variants FIRST (e.g. `こ、こと、ちゃん` / `こ、ことちゃん`) so exact
+        #    replacement never leaves a stray leading `こ、` outside the placeholder, and restore
+        #    each stuttered surface form verbatim after translation.
+        if _allow_stutter_masking_for_entry(entry):
+            stutter_surfaces: List[str] = []
+            seen_surfaces: Set[str] = set()
+            for m in _iter_stutter_matches(working_text, entry.src):
+                surface = m.group(0)
+                if surface != entry.src and surface not in seen_surfaces:
+                    seen_surfaces.add(surface)
+                    stutter_surfaces.append(surface)
+            stutter_surfaces.sort(key=lambda s: (-len(s), s))
+            for surface in stutter_surfaces:
+                if surface not in working_text:
+                    continue
+                token = _next_token()
+                working_text = working_text.replace(surface, token)
+                placeholder_pairs.append((token, surface))
+                rewritten_glossary.append(
+                    GlossaryEntry(
+                        src=token,
+                        dst=token,
+                        note=semantic_note,
+                        source=entry.source,
+                    )
+                )
+
+        # 2) Mask all remaining exact occurrences of `entry.src`.
+        if entry.src not in working_text:
+            continue
+        token = _next_token()
+        working_text = working_text.replace(entry.src, token)
         placeholder_pairs.append((token, entry.src))
         rewritten_glossary.append(
             GlossaryEntry(
                 src=token,
                 dst=token,
-                note=_infer_placeholder_semantic_note(entry.src, entry.note),
+                note=semantic_note,
                 source=entry.source,
             )
         )

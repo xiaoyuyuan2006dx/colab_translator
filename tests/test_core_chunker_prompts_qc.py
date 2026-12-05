@@ -412,19 +412,50 @@ class TestModelPromptsAndMaskedQC(unittest.TestCase):
         self.assertTrue(any(e.src == "ことちゃん" for e in plan_keep.manual_entries))
 
         masked, rewritten, pairs = apply_identity_placeholders(chunk, plan_keep.effective_entries)
-        # Stuttered `こと、ちゃん` MUST be masked as `N01` while preserving leading `こ、`
-        self.assertEqual(masked, "｢こ、N01？あの、元気？｣")
-        self.assertEqual(pairs, [("N01", "ことちゃん")])
+        # Full stuttered surface `こ、こと、ちゃん` MUST be masked as `N01` and restored verbatim
+        self.assertEqual(masked, "｢N01？あの、元気？｣")
+        self.assertEqual(pairs, [("N01", "こ、こと、ちゃん")])
         self.assertTrue(any(e.src == "N01" and e.dst == "N01" for e in rewritten))
-        restored, missing = restore_identity_placeholders("“小、N01？那个，还好吗？”", pairs)
-        self.assertEqual(restored, "“小、ことちゃん？那个，还好吗？”")
+        restored, missing = restore_identity_placeholders("“N01？那个，还好吗？”", pairs)
+        self.assertEqual(restored, "“こ、こと、ちゃん？那个，还好吗？”")
         self.assertEqual(missing, [])
+
+        # Mixed chunk: normal `ことちゃん` + stuttered `こ、こと、ちゃん` + false-prefix `そこ、ことちゃん`
+        # Must mask BOTH normal and stuttered forms even with ZERO manual glossary (auto-lock)
+        mixed_chunk = (
+            "ことちゃんがおねだりをしてくれているのに。\n"
+            "｢こ、こと、ちゃん？あの、下着は───｣\n"
+            "そこ、ことちゃんは笑った。"
+        )
+        plan_auto = resolve_chunk_glossary(
+            mixed_chunk, [], NamingPolicy.KEEP_JP_NAMES_AND_HONORIFICS
+        )
+        masked_auto, _, pairs_auto = apply_identity_placeholders(
+            mixed_chunk, plan_auto.effective_entries
+        )
+        self.assertNotIn("ことちゃん", masked_auto)
+        self.assertNotIn("こ、こと、ちゃん", masked_auto)
+        # Must NOT eat `こ、` from `そこ、`
+        self.assertIn("そこ、N02", masked_auto)
+        self.assertIn("｢N01？あの、下着は───｣", masked_auto)
+        pair_map = dict(pairs_auto)
+        self.assertEqual(pair_map["N01"], "こ、こと、ちゃん")
+        self.assertEqual(pair_map["N02"], "ことちゃん")
+        restored_auto, missing_auto = restore_identity_placeholders(
+            "N02明明在撒娇。\n“N01？那个，内衣───”\n那里，N02笑了。",
+            pairs_auto,
+        )
+        self.assertEqual(
+            restored_auto,
+            "ことちゃん明明在撒娇。\n“こ、こと、ちゃん？那个，内衣───”\n那里，ことちゃん笑了。",
+        )
+        self.assertEqual(missing_auto, [])
 
         manual_zh = parse_glossary("ことちゃん=琴音酱=女性人名", source="manual")
         plan_zh = resolve_chunk_glossary(chunk, manual_zh, NamingPolicy.ZH_LOCALIZED)
         self.assertTrue(any(e.src == "ことちゃん" and e.dst == "琴音酱" for e in plan_zh.effective_entries))
 
-        # Auto entries must NOT stutter-match, and long unrelated gaps must NOT match
+        # Auto entries must NOT stutter-match in match_glossary_for_chunk, and long unrelated gaps must NOT match
         auto_entry = [GlossaryEntry(src="ことちゃん", dst="ことちゃん", note="", source="auto")]
         self.assertEqual(match_glossary_for_chunk(chunk, auto_entry, allow_stutter=True), [])
         self.assertEqual(

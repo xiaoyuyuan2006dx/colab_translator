@@ -120,6 +120,10 @@ class BaseInferenceClient(abc.ABC):
         masked_chunk_text, prompt_glossary, placeholder_pairs = apply_identity_placeholders(
             chunk.text, plan.effective_entries
         )
+        effective_protected_spans = list(plan.protected_spans)
+        for _, orig_span in placeholder_pairs:
+            if orig_span and orig_span not in effective_protected_spans:
+                effective_protected_spans.append(orig_span)
         max_tokens = compute_chunk_max_tokens(chunk.text)
         t_chunk_start = time.perf_counter()
 
@@ -151,7 +155,7 @@ class BaseInferenceClient(abc.ABC):
             raw_out_1 = raw_out_1[len(prev_zh_context) :].lstrip()
         out_1, missing_ph_1 = restore_identity_placeholders(raw_out_1, placeholder_pairs)
         qc_flags_1 = evaluate_qc_flags(
-            chunk.text, out_1, protected_spans=plan.protected_spans
+            chunk.text, out_1, protected_spans=effective_protected_spans
         )
         if missing_ph_1:
             qc_flags_1.append("placeholder_missing")
@@ -183,7 +187,7 @@ class BaseInferenceClient(abc.ABC):
             )
             out_2, missing_ph_2 = restore_identity_placeholders(raw_out_2, placeholder_pairs)
             qc_flags_2 = evaluate_qc_flags(
-                chunk.text, out_2, protected_spans=plan.protected_spans
+                chunk.text, out_2, protected_spans=effective_protected_spans
             )
             if missing_ph_2:
                 qc_flags_2.append("placeholder_missing")
@@ -198,7 +202,7 @@ class BaseInferenceClient(abc.ABC):
             chosen_out,
             normalize_quotes=normalize_quotes,
             yuri_pronoun_alert=yuri_pronoun_alert,
-            protected_spans=plan.protected_spans,
+            protected_spans=effective_protected_spans,
         )
         if male_pronoun:
             chosen_flags.append("male_pronoun_detected")

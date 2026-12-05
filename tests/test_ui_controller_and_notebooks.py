@@ -351,6 +351,57 @@ class TestWorkbenchControllerAndNotebooks(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(recorded["then_js"]), 1)
             self.assertIsNone(recorded["then_js"][0]["fn"])
             self.assertIn("URL.createObjectURL", recorded["then_js"][0]["js"])
+            # Compact 2-column scanner header CSS present
+            self.assertIn(".acgn-scan-head", css_text)
+
+    def test_controller_candidate_name_scanners_pure_python_without_gradio(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            logger, client, monitor, _, _ = bootstrap_runtime(
+                model_tier="sakura-7b",
+                backend_mode="mock",
+            )
+            logger._echo_stdout = False
+            ctrl = create_workbench_controller(
+                infer_client=client,
+                health_monitor=monitor,
+                logger=logger,
+                storage_root=tmp,
+            )
+
+            # Empty quick text returns plain warning string (never NameError on `gr`)
+            merged_empty, status_empty = ctrl.scan_candidate_names_for_text("", "default", "")
+            self.assertEqual(merged_empty, "")
+            self.assertIsInstance(status_empty, str)
+            self.assertIn("请先粘贴", status_empty)
+
+            sample_jp = "#藤田ことね\n「ことちゃん、姫崎先輩が呼んでるよ」\nことちゃんは微笑んだ。"
+            merged1, status1 = ctrl.scan_candidate_names_for_text(sample_jp, "default", "")
+            self.assertIn("藤田ことね=藤田ことね", merged1)
+            self.assertIn("ことちゃん=ことちゃん", merged1)
+            self.assertIsInstance(status1, str)
+            self.assertIn("新增", status1)
+
+            # Second scan deduplicates against existing extra glossary
+            merged2, status2 = ctrl.scan_candidate_names_for_text(sample_jp, "default", merged1)
+            self.assertEqual(merged2, merged1)
+            self.assertIn("未发现新", status2)
+
+            # Book scanner works on uploaded .txt file without Gradio imported (with chapter index selection)
+            book_path = Path(tmp) / "sample_book.txt"
+            book_path.write_text(
+                "第一章\n\n「ことちゃん、おはよう！」\n姫崎先輩は頷いた。\n",
+                encoding="utf-8",
+            )
+            book_merged, book_status = ctrl.scan_candidate_names_for_book(
+                str(book_path),
+                ["0"],
+                "default",
+                "",
+            )
+            self.assertIn("ことちゃん=ことちゃん", book_merged)
+            self.assertIn("姫崎先輩=姫崎先輩", book_merged)
+            self.assertIsInstance(book_status, str)
+            self.assertIn("新增", book_status)
 
     def test_both_colab_notebooks_valid_ast_and_private_share_redline(self) -> None:
         for nb_name in ("acgn_colab_demo.ipynb", "acgn_colab_pro.ipynb"):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import abc
 import asyncio
 import collections
+import contextvars
 import dataclasses
 import json
 import re
@@ -15,6 +16,7 @@ from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Sequence
 from core.chunker import (
     DocumentNameRegistry,
     GlossaryEntry,
+    RestoreResult,
     TextChunk,
     build_document_name_registry,
     extract_tail_context,
@@ -34,15 +36,18 @@ from core.config import (
     parse_naming_policy,
 )
 from core.logger import StructuredLogger
+from core.timing import log_stage_timings
 from core.prompts import build_chat_messages
 from core.qc import (
-    KANA_REGEX,
     ChunkTranslationResult,
     compute_chunk_max_tokens,
     evaluate_qc_flags,
     postprocess_chunk_text,
     sanitize_model_output,
 )
+
+
+_QUEUE_WAIT_SECONDS = contextvars.ContextVar("queue_wait_seconds", default=0.0)
 
 
 @dataclasses.dataclass
@@ -117,6 +122,7 @@ class BaseInferenceClient(abc.ABC):
         allow_retry: bool = True,
         registry: Optional[DocumentNameRegistry] = None,
     ) -> ChunkTranslationResult:
+        preprocess_started = time.perf_counter()
         policy = parse_naming_policy(naming_policy)
         plan = resolve_chunk_glossary(
             chunk.text, glossary, naming_policy=policy, registry=registry
@@ -129,6 +135,8 @@ class BaseInferenceClient(abc.ABC):
         literal_tokens = mask_res.literal_tokens
         soft_spans = plan.soft_protected_spans
         max_tokens = compute_chunk_max_tokens(chunk.text)
+        preprocess_sec = time.perf_counter() - preprocess_started
+        inference_sec = qc_sec = retry_sec = 0.0
         t_chunk_start = time.perf_counter()
 
         def _placeholder_integrity_penalty(flags: Sequence[str]) -> int:
@@ -143,6 +151,48 @@ class BaseInferenceClient(abc.ABC):
             availability = 2 if not text.strip() else int("refusal_suspected" in flags)
             return availability, _placeholder_integrity_penalty(flags), len(flags)
 
+        def _restore_and_qc(raw_output: str) -> Tuple[RestoreResult, List[str]]:
+            nonlocal qc_sec
+            started = time.perf_counter()
+            restored = restore_placeholders_detailed(
+                raw_output, placeholder_pairs, expected_counts=expected_counts,
+                literal_tokens=literal_tokens, allow_verbatim=self.is_mock,
+            )
+            flags = evaluate_qc_flags(
+                chunk.text, restored.text, protected_spans=soft_spans,
+                protected_intervals=restored.restored_spans,
+            )
+            if restored.missing_tokens:
+                flags.append("placeholder_missing")
+            if restored.extra_tokens or restored.unknown_tokens:
+                flags.append("placeholder_count_mismatch")
+            qc_sec += time.perf_counter() - started
+            return restored, flags
+
+        def _log_phases(attempts: int, postprocess_sec: float = 0.0) -> None:
+            log_stage_timings(self.logger, {
+                "preprocess": preprocess_sec, "queue": _QUEUE_WAIT_SECONDS.get(),
+                "inference": inference_sec, "qc": qc_sec, "retry": retry_sec,
+                "postprocess": postprocess_sec,
+            }, chunk=chunk.index + 1, attempts=attempts)
+
+        async def _infer_once(messages: List[Dict[str, str]], temp: float, top: float, penalty: float, attempt: int):
+            nonlocal inference_sec, retry_sec
+            started = time.perf_counter()
+            try:
+                response = await self._raw_chat_completion(
+                    session=session, messages=messages, temperature=temp, top_p=top,
+                    frequency_penalty=penalty, max_tokens=max_tokens,
+                )
+            except BaseException:
+                inference_sec += time.perf_counter() - started
+                if attempt == 2:
+                    retry_sec = time.perf_counter() - retry_started
+                _log_phases(attempt)
+                raise
+            inference_sec += time.perf_counter() - started
+            return response
+
         temp_1 = self.decode_cfg.temperature if temperature is None else float(temperature)
         top_p_1 = self.decode_cfg.top_p if top_p is None else float(top_p)
         freq_1 = (
@@ -151,6 +201,7 @@ class BaseInferenceClient(abc.ABC):
             else float(frequency_penalty)
         )
 
+        prompt_started = time.perf_counter()
         msgs_1 = build_chat_messages(
             family=self.tier.family,
             chunk_text=masked_chunk_text,
@@ -159,31 +210,12 @@ class BaseInferenceClient(abc.ABC):
             prev_zh_context=prev_zh_context,
             naming_policy=policy,
         )
-        raw_out_1, p_tok_1, c_tok_1, tps_1 = await self._raw_chat_completion(
-            session=session,
-            messages=msgs_1,
-            temperature=temp_1,
-            top_p=top_p_1,
-            frequency_penalty=freq_1,
-            max_tokens=max_tokens,
-        )
+        preprocess_sec += time.perf_counter() - prompt_started
+        raw_out_1, p_tok_1, c_tok_1, tps_1 = await _infer_once(msgs_1, temp_1, top_p_1, freq_1, 1)
         if prev_zh_context and len(prev_zh_context) >= 12 and raw_out_1.startswith(prev_zh_context):
             raw_out_1 = raw_out_1[len(prev_zh_context) :].lstrip()
-        res_1 = restore_placeholders_detailed(
-            raw_out_1, placeholder_pairs, expected_counts=expected_counts,
-            literal_tokens=literal_tokens, allow_verbatim=self.is_mock,
-        )
+        res_1, qc_flags_1 = _restore_and_qc(raw_out_1)
         out_1 = res_1.text
-        qc_flags_1 = evaluate_qc_flags(
-            chunk.text,
-            out_1,
-            protected_spans=soft_spans,
-            protected_intervals=res_1.restored_spans,
-        )
-        if res_1.missing_tokens:
-            qc_flags_1.append("placeholder_missing")
-        if res_1.extra_tokens or res_1.unknown_tokens:
-            qc_flags_1.append("placeholder_count_mismatch")
 
         chosen_out = out_1
         chosen_restored_spans = res_1.restored_spans
@@ -195,6 +227,8 @@ class BaseInferenceClient(abc.ABC):
 
         if qc_flags_1 and allow_retry:
             retried = True
+            retry_started = time.perf_counter()
+            prompt_started = time.perf_counter()
             msgs_2 = build_chat_messages(
                 family=self.tier.family,
                 chunk_text=masked_chunk_text,
@@ -203,29 +237,13 @@ class BaseInferenceClient(abc.ABC):
                 prev_zh_context="",
                 naming_policy=policy,
             )
-            raw_out_2, p_tok_2, c_tok_2, tps_2 = await self._raw_chat_completion(
-                session=session,
-                messages=msgs_2,
-                temperature=self.decode_cfg.retry_temperature,
-                top_p=self.decode_cfg.retry_top_p,
-                frequency_penalty=self.decode_cfg.retry_frequency_penalty,
-                max_tokens=max_tokens,
+            preprocess_sec += time.perf_counter() - prompt_started
+            raw_out_2, p_tok_2, c_tok_2, tps_2 = await _infer_once(
+                msgs_2, self.decode_cfg.retry_temperature, self.decode_cfg.retry_top_p,
+                self.decode_cfg.retry_frequency_penalty, 2,
             )
-            res_2 = restore_placeholders_detailed(
-                raw_out_2, placeholder_pairs, expected_counts=expected_counts,
-                literal_tokens=literal_tokens, allow_verbatim=self.is_mock,
-            )
+            res_2, qc_flags_2 = _restore_and_qc(raw_out_2)
             out_2 = res_2.text
-            qc_flags_2 = evaluate_qc_flags(
-                chunk.text,
-                out_2,
-                protected_spans=soft_spans,
-                protected_intervals=res_2.restored_spans,
-            )
-            if res_2.missing_tokens:
-                qc_flags_2.append("placeholder_missing")
-            if res_2.extra_tokens or res_2.unknown_tokens:
-                qc_flags_2.append("placeholder_count_mismatch")
             total_p_tok += p_tok_2
             total_c_tok += c_tok_2
             if out_2 and _output_rank(out_2, qc_flags_2) <= _output_rank(out_1, qc_flags_1):
@@ -233,7 +251,9 @@ class BaseInferenceClient(abc.ABC):
                 chosen_restored_spans = res_2.restored_spans
                 chosen_tps = tps_2
                 chosen_flags = list(qc_flags_2)
+            retry_sec = time.perf_counter() - retry_started
 
+        postprocess_started = time.perf_counter()
         final_text, male_pronoun = postprocess_chunk_text(
             chosen_out,
             normalize_quotes=normalize_quotes,
@@ -243,6 +263,7 @@ class BaseInferenceClient(abc.ABC):
         )
         if male_pronoun:
             chosen_flags.append("male_pronoun_detected")
+        postprocess_sec = time.perf_counter() - postprocess_started
 
         chunk_elapsed = max(1e-4, time.perf_counter() - t_chunk_start)
         flag_str = ",".join(chosen_flags) if chosen_flags else "none"
@@ -254,6 +275,7 @@ class BaseInferenceClient(abc.ABC):
             f"tok={total_p_tok}/{total_c_tok} ({chosen_tps:.1f} tok/s) | "
             f"retry={retried} | flags={flag_str}",
         )
+        _log_phases(2 if retried else 1, postprocess_sec)
         return ChunkTranslationResult(
             index=chunk.index,
             src_chars=len(chunk.text),
@@ -334,6 +356,7 @@ class BaseInferenceClient(abc.ABC):
         cancel_event: Optional[threading.Event] = None,
     ) -> AsyncGenerator[DocumentStreamEvent, None]:
         """Stream structured DocumentStreamEvent updates with 1.5s real-time heartbeat."""
+        document_prep_started = time.perf_counter()
         policy = parse_naming_policy(naming_policy)
         chunks = split_japanese_text(raw_jp_text, target_max_chars=chunk_max_chars)
         total_chunks = len(chunks)
@@ -353,21 +376,21 @@ class BaseInferenceClient(abc.ABC):
             if glossary_entries
             else extra_parsed
         )
+        registry_started = time.perf_counter()
         doc_registry = build_document_name_registry(
             raw_jp_text,
             manual_entries=manual_glossary,
             naming_policy=policy,
         )
-        doc_auto_locks = [
-            GlossaryEntry(src=stem, dst=stem, note="", source="auto")
-            for stem in doc_registry.safe_bare_stems
-        ]
-        glossary = (
-            merge_glossaries(manual_glossary, doc_auto_locks)
-            if doc_auto_locks
-            else manual_glossary
-        )
+        registry_sec = time.perf_counter() - registry_started
+        # Resolver consumes document bare locks directly from the shared registry.
+        glossary = manual_glossary
+        glossary_total = len({entry.src for entry in glossary} | set(doc_registry.safe_bare_stems))
         concurrency = self.tier.parallel if mode == "parallel" else 1
+        log_stage_timings(self.logger, {
+            "preprocess": max(0.0, time.perf_counter() - document_prep_started - registry_sec),
+            "registry": registry_sec,
+        }, chunks=total_chunks, terms=glossary_total)
 
         baseline_pred_tok = 0
         if self.metrics_probe is not None:
@@ -380,10 +403,11 @@ class BaseInferenceClient(abc.ABC):
             "TASK",
             f"START | total_chars={total_jp_chars} | chunks={total_chunks} | "
             f"mode={mode} | concurrency={concurrency} | policy={policy.value} | "
-            f"glossary_total={len(glossary)}",
+            f"glossary_total={glossary_total}",
         )
         t_start = time.perf_counter()
         results: List[Optional[ChunkTranslationResult]] = [None] * total_chunks
+        done_count = 0
 
         def _assemble_partial(done_cnt: int, is_cancelled: bool = False) -> str:
             parts: List[str] = []
@@ -436,19 +460,24 @@ class BaseInferenceClient(abc.ABC):
                         sem = asyncio.Semaphore(concurrency)
 
                         async def _bounded_worker(c: TextChunk) -> Optional[ChunkTranslationResult]:
+                            queued_at = time.perf_counter()
                             async with sem:
                                 if cancel_event is not None and cancel_event.is_set():
                                     return None
-                                return await self.translate_single_chunk(
-                                    session=session,
-                                    chunk=c,
-                                    glossary=glossary,
-                                    prev_zh_context="",
-                                    naming_policy=policy,
-                                    normalize_quotes=normalize_quotes,
-                                    yuri_pronoun_alert=yuri_pronoun_alert,
-                                    registry=doc_registry,
-                                )
+                                queue_token = _QUEUE_WAIT_SECONDS.set(time.perf_counter() - queued_at)
+                                try:
+                                    return await self.translate_single_chunk(
+                                        session=session,
+                                        chunk=c,
+                                        glossary=glossary,
+                                        prev_zh_context="",
+                                        naming_policy=policy,
+                                        normalize_quotes=normalize_quotes,
+                                        yuri_pronoun_alert=yuri_pronoun_alert,
+                                        registry=doc_registry,
+                                    )
+                                finally:
+                                    _QUEUE_WAIT_SECONDS.reset(queue_token)
 
                         tasks = [asyncio.create_task(_bounded_worker(c)) for c in chunks]
                         try:
@@ -479,7 +508,6 @@ class BaseInferenceClient(abc.ABC):
                 await event_queue.put(("error", exc))
 
         producer_task = asyncio.create_task(_producer())
-        done_count = 0
         hb_ticks = 0
         was_cancelled = False
 

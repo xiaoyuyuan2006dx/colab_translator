@@ -1,0 +1,356 @@
+{
+  "date": "2026-12-05",
+  "baseline": "Uncommitted workspace snapshot at the start of the session cache/timing task",
+  "scope": "Offline CPU callbacks and name preprocessing only; no online APIs, no GGUF/T4 inference; workflow includes numeric telemetry cost",
+  "verification": {
+    "offline_tests": 76,
+    "original_tests_preserved": 62,
+    "new_regression_tests": 14,
+    "warnings_as_errors": true,
+    "public_api_signatures": 151,
+    "protection_differential_cases": 852,
+    "output_and_request_hashes_equal": true,
+    "workflow_output_hashes_equal": true,
+    "read_only_audits": 2,
+    "cache_race_and_mutation_regressions": "passed",
+    "diff_check": "passed"
+  },
+  "behavior_hashes": {
+    "plan_digest": "80af90b9e4a1e8b602d70aac677a04c6254e325e86e0db1ed1cd817311cf291d",
+    "inference_digest": "58d2a9db8e844a731056f1afd1461f94a85b47715adb33b8f809f8f11be38fd4",
+    "scanner_digest": "2aa0659293a5960f4d7e22afe2f9f64e5281b7bf3571d33efc252a7a83f56242"
+  },
+  "protected_file_sha256": {
+    "core/chunker.py": "983f9898a77b8ea8030e120fadb9cc4f9e30b8072b21d0eb587db484df3fdb0a",
+    "core/config.py": "20dd7fc3ce1ef1f5c6c690f194c18a5be18b3dd28844fa41891d86f4bbe7523f",
+    "core/prompts.py": "2df1584f4102e97965780c6ac7825340967060698f05ed30382530b1d4c1d08e",
+    "core/qc.py": "a91c0c8e5c6053e7defdf501287d3e59808b705240115cbc7a0fa95ac973ed85",
+    "core/book_io.py": "e084d88651a4732b0bc0ff915f282f9d580ff510bcdbbf19d8dcf30004c6f5f5",
+    "ui/assets.py": "fd04345d269513b4663baf697e4684895fd60c4a763e65d55f5c198c601dcf0d",
+    "storage/glossary_store.py": "b990b995038d583dcaa4749d6f33634c0bb5480472c8f23392e982087bc210fc",
+    "storage/history_store.py": "e633219f92274dfbe4c5751171b42987d95b4ca8254ce4b0ffa11c726b0afbe0",
+    "acgn_colab_pro.ipynb": "76789f623b7740147a0fb7fd45dd9ef13e54598705db305c2fc40c67e4fa00d4",
+    "acgn_colab_demo.ipynb": "bb9b80b5a86077eafdf701c8a635b07478aa53303a0739657cca785248d60b24",
+    "colab_benchmark.ipynb": "8b9684cedae43752c57b5f3ea7217d0b51eb8933bd25979abc5ef9d7a9fed11d"
+  },
+  "cache_scope": "Single bounded cache owned by the active controller/session; no disk/global cache; full display-key checking, no trusted event-version bypass",
+  "timing_scope": "Milliseconds and counts only; retry includes second inference/QC; server UI includes table work; local queue excludes server-side scheduling; existing elapsed_sec is unchanged",
+  "workflow_1000_rows": {
+    "before": {
+      "rows": 1000,
+      "events": 50,
+      "edits": 40,
+      "repeats": 5,
+      "scope": "Local CPU and offline incognito callbacks; excludes storage setup and GPU inference",
+      "heartbeat_tables": {
+        "median_ms": 50.8008750002773,
+        "samples_ms": [
+          54.72766599996248,
+          51.501041001756676,
+          46.84987499786075,
+          50.8008750002773,
+          49.965833000896964
+        ],
+        "table_builds": [
+          51,
+          51,
+          51,
+          51,
+          51
+        ],
+        "output_digest": "9a3481ec421ab0e0fcafc88ea737951f83d5f848ae9e51ee4388f2a2b940c557"
+      },
+      "manual_edits": {
+        "median_ms": 38.302750002912944,
+        "samples_ms": [
+          41.88233400054742,
+          39.64958299911814,
+          36.20704200147884,
+          36.10479200142436,
+          38.302750002912944
+        ],
+        "registry_builds": [
+          40,
+          40,
+          40,
+          40,
+          40
+        ],
+        "output_digest": "ede0eb3b93eccde266ee4b60df601b9a4b5db05c4d21988bad69692f56dde9b3"
+      }
+    },
+    "after": {
+      "rows": 1000,
+      "events": 50,
+      "edits": 40,
+      "repeats": 5,
+      "scope": "Local CPU and offline incognito callbacks; excludes storage setup and GPU inference",
+      "heartbeat_tables": {
+        "median_ms": 7.162999998399755,
+        "samples_ms": [
+          8.23366699842154,
+          7.139417000871617,
+          7.265667001775,
+          7.162999998399755,
+          7.122167000488844
+        ],
+        "table_builds": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "output_digest": "9a3481ec421ab0e0fcafc88ea737951f83d5f848ae9e51ee4388f2a2b940c557"
+      },
+      "manual_edits": {
+        "median_ms": 19.948624998505693,
+        "samples_ms": [
+          21.812082999531412,
+          20.103375001781387,
+          19.948624998505693,
+          19.923457999539096,
+          19.852833000186365
+        ],
+        "registry_builds": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "output_digest": "ede0eb3b93eccde266ee4b60df601b9a4b5db05c4d21988bad69692f56dde9b3"
+      }
+    }
+  },
+  "workflow_13_rows": {
+    "before": {
+      "rows": 13,
+      "events": 50,
+      "edits": 40,
+      "repeats": 5,
+      "scope": "Local CPU and offline incognito callbacks; excludes storage setup and GPU inference",
+      "heartbeat_tables": {
+        "median_ms": 1.4724169996043202,
+        "samples_ms": [
+          1.6278330003842711,
+          1.5148749989748467,
+          1.4724169996043202,
+          1.23399999938556,
+          1.4681669999845326
+        ],
+        "table_builds": [
+          51,
+          51,
+          51,
+          51,
+          51
+        ],
+        "output_digest": "97a8e0f3dabe9f75379228e8f4e14611bc9fc462c20358d5677323e17259f490"
+      },
+      "manual_edits": {
+        "median_ms": 37.96645799957332,
+        "samples_ms": [
+          37.96645799957332,
+          36.331375002191635,
+          39.09133300112444,
+          37.686833002226194,
+          39.315041998634115
+        ],
+        "registry_builds": [
+          40,
+          40,
+          40,
+          40,
+          40
+        ],
+        "output_digest": "ede0eb3b93eccde266ee4b60df601b9a4b5db05c4d21988bad69692f56dde9b3"
+      }
+    },
+    "after": {
+      "rows": 13,
+      "events": 50,
+      "edits": 40,
+      "repeats": 5,
+      "scope": "Local CPU and offline incognito callbacks; excludes storage setup and GPU inference",
+      "heartbeat_tables": {
+        "median_ms": 0.8559170018997975,
+        "samples_ms": [
+          0.9717499997350387,
+          0.8559170018997975,
+          0.8630420015833806,
+          0.8110000017040875,
+          0.8045840004342608
+        ],
+        "table_builds": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "output_digest": "97a8e0f3dabe9f75379228e8f4e14611bc9fc462c20358d5677323e17259f490"
+      },
+      "manual_edits": {
+        "median_ms": 20.151166998402914,
+        "samples_ms": [
+          21.501250001165317,
+          20.14062500165892,
+          20.69024999946123,
+          19.989000000350643,
+          20.151166998402914
+        ],
+        "registry_builds": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "output_digest": "ede0eb3b93eccde266ee4b60df601b9a4b5db05c4d21988bad69692f56dde9b3"
+      }
+    }
+  },
+  "name_preprocessing": {
+    "before": {
+      "python": "3.14.5",
+      "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "repeats": 50,
+      "timing_scope": "CPU resolve_chunk_glossary + mask_plan_occurrences; excludes import and GPU inference",
+      "document": {
+        "chars": 5568,
+        "chunks": 13,
+        "first_scan_ms": 1.1718,
+        "scan": {
+          "p50_ms": 0.5971,
+          "p95_ms": 0.6446
+        },
+        "preprocess": {
+          "p50_ms": 0.1535,
+          "p95_ms": 0.1776
+        },
+        "round_trip": "passed"
+      },
+      "stress": {
+        "repeated_name_25": {
+          "chars": 225,
+          "terms": 0,
+          "p50_ms": 0.2075,
+          "p95_ms": 0.2196
+        },
+        "repeated_name_50": {
+          "chars": 450,
+          "terms": 0,
+          "p50_ms": 0.4059,
+          "p95_ms": 0.4156
+        },
+        "repeated_name_100": {
+          "chars": 900,
+          "terms": 0,
+          "p50_ms": 0.7996,
+          "p95_ms": 0.823
+        },
+        "repeated_name_200": {
+          "chars": 1800,
+          "terms": 0,
+          "p50_ms": 1.555,
+          "p95_ms": 1.587
+        },
+        "glossary_100": {
+          "chars": 400,
+          "terms": 100,
+          "p50_ms": 0.3766,
+          "p95_ms": 0.3894
+        },
+        "glossary_1000": {
+          "chars": 400,
+          "terms": 1000,
+          "p50_ms": 1.0413,
+          "p95_ms": 1.0754
+        },
+        "glossary_5000": {
+          "chars": 400,
+          "terms": 5000,
+          "p50_ms": 4.0462,
+          "p95_ms": 4.1093
+        },
+        "long_paragraph": {
+          "chars": 22000,
+          "terms": 0,
+          "p50_ms": 2.2427,
+          "p95_ms": 2.2875
+        }
+      }
+    },
+    "after": {
+      "python": "3.14.5",
+      "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "repeats": 50,
+      "timing_scope": "CPU resolve_chunk_glossary + mask_plan_occurrences; excludes import and GPU inference",
+      "document": {
+        "chars": 5568,
+        "chunks": 13,
+        "first_scan_ms": 1.1717,
+        "scan": {
+          "p50_ms": 0.6102,
+          "p95_ms": 0.6426
+        },
+        "preprocess": {
+          "p50_ms": 0.1524,
+          "p95_ms": 0.176
+        },
+        "round_trip": "passed"
+      },
+      "stress": {
+        "repeated_name_25": {
+          "chars": 225,
+          "terms": 0,
+          "p50_ms": 0.2064,
+          "p95_ms": 0.2189
+        },
+        "repeated_name_50": {
+          "chars": 450,
+          "terms": 0,
+          "p50_ms": 0.4021,
+          "p95_ms": 0.4273
+        },
+        "repeated_name_100": {
+          "chars": 900,
+          "terms": 0,
+          "p50_ms": 0.7914,
+          "p95_ms": 0.8229
+        },
+        "repeated_name_200": {
+          "chars": 1800,
+          "terms": 0,
+          "p50_ms": 1.5556,
+          "p95_ms": 1.594
+        },
+        "glossary_100": {
+          "chars": 400,
+          "terms": 100,
+          "p50_ms": 0.3706,
+          "p95_ms": 0.3846
+        },
+        "glossary_1000": {
+          "chars": 400,
+          "terms": 1000,
+          "p50_ms": 1.0348,
+          "p95_ms": 1.095
+        },
+        "glossary_5000": {
+          "chars": 400,
+          "terms": 5000,
+          "p50_ms": 3.9948,
+          "p95_ms": 4.0658
+        },
+        "long_paragraph": {
+          "chars": 22000,
+          "terms": 0,
+          "p50_ms": 2.246,
+          "p95_ms": 2.2849
+        }
+      }
+    }
+  }
+}

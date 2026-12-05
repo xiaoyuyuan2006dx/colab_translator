@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import contextlib
 import dataclasses
 import html
 import inspect
@@ -18,10 +19,19 @@ import time
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence, Tuple
 
+from ui.assets import (
+    UI_CUSTOM_CSS,
+    _BROWSER_BLOB_DOWNLOAD_JS,
+    _INIT_THEME_JS,
+    _TOGGLE_THEME_JS,
+)
+
 from clients.inference import BaseInferenceClient
 from core.book_io import ParsedBook, parse_book_file
 from core.book_pipeline import BookTranslationRunner
 from core.chunker import (
+    DocumentNameRegistry,
+    GlossaryEntry,
     build_document_name_registry,
     extract_candidate_glossary_entries,
     format_glossary_entries,
@@ -40,6 +50,7 @@ from core.config import (
     parse_naming_policy,
 )
 from core.logger import StructuredLogger
+from core.timing import log_stage_timings
 from core.qc import (
     NON_WS_REGEX,
     ChunkTranslationResult,
@@ -63,1102 +74,6 @@ BOOK_EXPORT_CHANNEL_CHOICES: List[Tuple[str, str]] = [
     ("浏览器直链下载", "browser"),
     ("转存云盘 / 本地目录", "storage"),
 ]
-
-_BROWSER_BLOB_DOWNLOAD_JS = r"""
-(payloadStr) => {
-    if (!payloadStr) return;
-    try {
-        const data = JSON.parse(payloadStr);
-        if (!data || !data.b64 || !data.filename) return;
-        const bin = atob(data.b64);
-        const len = bin.length;
-        const bytes = new Uint8Array(len);
-        for (let i = 0; i < len; i++) {
-            bytes[i] = bin.charCodeAt(i);
-        }
-        const blob = new Blob([bytes], { type: data.mime || "application/octet-stream" });
-        const url = URL.createObjectURL(blob);
-        if (window.__acgnLastBlobUrl) {
-            try { URL.revokeObjectURL(window.__acgnLastBlobUrl); } catch (e) {}
-        }
-        window.__acgnLastBlobUrl = url;
-
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = data.filename;
-        a.style.display = "none";
-        document.body.appendChild(a);
-        a.click();
-        setTimeout(() => { a.remove(); }, 120);
-
-        const mountFallback = () => {
-            const slot = document.getElementById("acgn-dl-fallback");
-            if (!slot) return;
-            slot.innerHTML = "";
-            const fb = document.createElement("a");
-            fb.href = url;
-            fb.download = data.filename;
-            fb.className = "acgn-dl-fallback-btn";
-            fb.textContent = "⬇️ 若未自动弹出下载，请点此直接保存：" + data.filename;
-            slot.appendChild(fb);
-        };
-        mountFallback();
-        setTimeout(mountFallback, 80);
-    } catch (err) {
-        console.error("[ACGN-DL] Blob download failed:", err);
-    }
-}
-"""
-
-_TOGGLE_THEME_JS = r"""
-() => {
-    const isDark = !document.body.classList.contains("dark");
-    document.body.classList.toggle("dark", isDark);
-    document.documentElement.classList.toggle("dark", isDark);
-    try { localStorage.setItem("acgn_theme", isDark ? "dark" : "light"); } catch (e) {}
-    const btn = document.getElementById("acgn-theme-btn");
-    if (btn) btn.textContent = isDark ? "☀" : "☾";
-}
-"""
-
-_INIT_THEME_JS = r"""
-() => {
-    let saved = "";
-    try { saved = localStorage.getItem("acgn_theme") || ""; } catch (e) {}
-    const isDark = saved === "dark";
-    document.body.classList.toggle("dark", isDark);
-    document.documentElement.classList.toggle("dark", isDark);
-    const btn = document.getElementById("acgn-theme-btn");
-    if (btn) btn.textContent = isDark ? "☀" : "☾";
-}
-"""
-
-UI_CUSTOM_CSS = """
-:root {
-    /* 4-Surface Color Semantics: Writable (#FFF) > Read-Only (#F2F4F8) > Shell (#E6EAF0); Meta = transparent */
-    --bg-input: #FFFFFF;
-    --bd-input: #C4CCD9;
-    --bg-readonly: #F2F4F8;
-    --bd-ro: #DCE2EC;
-    --bg-meta: transparent;
-    --bd-meta: #E3E7EF;
-    --bg-shell: #E6EAF0;
-    --bg-canvas: #F7F8FB;
-    --text-main: #181C24;
-    --text-meta: #586070;
-    --accent: #4B55B5;
-    --accent-hover: #3D469B;
-    --accent-bg: #ECEEFE;
-    --accent-src: #C96A88;
-    --ok: #16794F;
-    --warn: #9A5B00;
-    --warn-bg: #FEF3C7;
-    --warn-bd: #D97706;
-    --err: #B83232;
-    --err-bg: #FDF2F2;
-    --err-bd: #E5AAAA;
-    --acgn-font: "Noto Sans SC", "PingFang SC", "Hiragino Sans", "Yu Gothic", "Hiragino Kaku Gothic ProN", "Microsoft YaHei", sans-serif;
-}
-.dark {
-    /* Refined Neutral Charcoal Dark Palette (Linear / Apple Dark inspired — no muddy blue-gray) */
-    --bg-input: #222730;
-    --bd-input: #3B4454;
-    --bg-readonly: #181C22;
-    --bd-ro: #272D38;
-    --bg-meta: transparent;
-    --bd-meta: #252A34;
-    --bg-shell: #0D0F12;
-    --bg-canvas: #13161B;
-    --text-main: #F0F3F8;
-    --text-meta: #99A3B5;
-    --accent: #5B8DEF;
-    --accent-hover: #719EF5;
-    --accent-bg: rgba(91, 141, 239, 0.16);
-    --accent-src: #E086A2;
-    --ok: #34D399;
-    --warn: #FBBF24;
-    --warn-bg: rgba(251, 191, 36, 0.18);
-    --warn-bd: #F59E0B;
-    --err: #F87171;
-    --err-bg: rgba(248, 113, 113, 0.14);
-    --err-bd: rgba(248, 113, 113, 0.42);
-    /* Override Gradio 4/5 built-in tokens cleanly */
-    --body-background-fill: #13161B;
-    --body-text-color: #F0F3F8;
-    --body-text-color-subdued: #99A3B5;
-    --background-fill-primary: #222730;
-    --background-fill-secondary: #181C22;
-    --block-background-fill: #181C22;
-    --block-border-color: #272D38;
-    --block-label-background-fill: transparent;
-    --block-label-text-color: #99A3B5;
-    --block-title-text-color: #99A3B5;
-    --input-background-fill: #222730;
-    --input-background-fill-focus: #272D38;
-    --input-border-color: #3B4454;
-    --border-color-primary: #272D38;
-    --border-color-accent: #5B8DEF;
-    --checkbox-background-color: #222730;
-    --checkbox-label-background-fill: #1C2028;
-    --checkbox-label-text-color: #F0F3F8;
-    --table-even-background-fill: #181C22;
-    --table-odd-background-fill: #14171D;
-    --table-border-color: #252A34;
-    --table-row-focus: rgba(91, 141, 239, 0.16);
-}
-
-/* Remove Gradio's muddy gray/blue-gray label pill background globally */
-.gradio-container span[data-testid="block-info"] {
-    background: transparent !important;
-    border: none !important;
-    box-shadow: none !important;
-    padding: 0 0 4px 0 !important;
-    margin: 0 !important;
-    border-radius: 0 !important;
-    font-size: 12.5px !important;
-    font-weight: 600 !important;
-    color: var(--text-meta) !important;
-    white-space: nowrap !important;
-    overflow: hidden !important;
-    text-overflow: ellipsis !important;
-    display: block !important;
-}
-
-/* Overscroll Containment + Unrestricted Wheel Scrolling Anywhere on Page */
-html {
-    overscroll-behavior: none !important;
-    overflow-y: auto !important;
-    overflow-x: clip !important;
-    scrollbar-gutter: stable !important;
-    height: auto !important;
-}
-body {
-    overscroll-behavior: none !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    height: auto !important;
-    min-height: 100vh !important;
-    overflow: visible !important;
-    background-color: var(--bg-canvas) !important;
-    color: var(--text-main) !important;
-    font-family: var(--acgn-font) !important;
-}
-gradio-app {
-    overflow: visible !important;
-    height: auto !important;
-}
-
-/* Edge-to-Edge Full-Bleed Workbench with Top Offset for Fixed Sticky Header */
-.gradio-container {
-    width: 100% !important;
-    max-width: 100% !important;
-    min-width: 0 !important;
-    margin: 0 !important;
-    padding: 92px 0 18px 0 !important;
-    background-color: var(--bg-canvas) !important;
-    box-sizing: border-box !important;
-    overflow: visible !important;
-}
-.gradio-container > .main,
-.gradio-container .tabs,
-.gradio-container .tabitem,
-.gradio-container .tabitem > div {
-    width: 100% !important;
-    max-width: 100% !important;
-    min-width: 0 !important;
-    box-sizing: border-box !important;
-    overflow: visible !important;
-}
-.gradio-container .tabitem {
-    padding: 0 !important;
-    border: none !important;
-    background: transparent !important;
-}
-
-/* True Sticky/Fixed Word-Style Topbar + Always-Visible Telemetry Bar (Larger Crisp Typography) */
-.acgn-sticky-header {
-    position: fixed !important;
-    top: 0 !important;
-    left: 0 !important;
-    right: 0 !important;
-    z-index: 200 !important;
-    width: 100% !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    gap: 0 !important;
-    background: var(--bg-shell) !important;
-    border: none !important;
-    border-top: 2px solid var(--accent) !important;
-    border-bottom: 1px solid var(--bd-input) !important;
-    border-radius: 0 !important;
-    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08) !important;
-}
-.acgn-sticky-header .acgn-sticky-header {
-    position: static !important;
-    border: none !important;
-    box-shadow: none !important;
-}
-.acgn-ribbon-row {
-    display: grid !important;
-    grid-template-columns: minmax(0, 1fr) 264px 36px 36px 76px !important;
-    gap: 8px !important;
-    align-items: center !important;
-    min-height: 54px !important;
-    padding: 6px 16px !important;
-    border-bottom: 1px solid var(--bd-meta) !important;
-    background: var(--bg-input) !important;
-    width: 100% !important;
-    box-sizing: border-box !important;
-    overflow: visible !important;
-}
-.acgn-ribbon-row > * {
-    min-width: 0 !important;
-    width: 100% !important;
-}
-.acgn-brand-md,
-.acgn-brand-md > div,
-.acgn-brand-md .prose {
-    margin: 0 !important;
-    padding: 0 !important;
-    border: none !important;
-    background: transparent !important;
-}
-.acgn-brand-md p {
-    margin: 0 !important;
-    font-size: 15px !important;
-    line-height: 1.35 !important;
-    white-space: nowrap !important;
-    overflow: hidden !important;
-    text-overflow: ellipsis !important;
-    color: var(--text-main) !important;
-}
-.acgn-brand-md strong {
-    color: var(--accent) !important;
-    font-weight: 700 !important;
-    font-size: 19px !important;
-    letter-spacing: -0.01em !important;
-}
-.acgn-brand-md code {
-    background: var(--accent-bg) !important;
-    color: var(--accent) !important;
-    border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent) !important;
-    padding: 2px 9px !important;
-    border-radius: 5px !important;
-    font-size: 15px !important;
-    font-weight: 700 !important;
-    white-space: nowrap !important;
-    display: inline-block !important;
-}
-
-/* Minimal 34x34 Icon Controls for Google Incognito SVG & Theme Toggle with Hover Tooltips */
-.acgn-incog-wrap {
-    position: relative !important;
-    display: flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    width: 34px !important;
-    height: 34px !important;
-    min-width: 34px !important;
-    min-height: 34px !important;
-    padding: 0 !important;
-    border-radius: 6px !important;
-    border: 1px solid var(--bd-input) !important;
-    background: var(--bg-input) !important;
-    transition: background 0.15s ease, border-color 0.15s ease !important;
-    cursor: pointer !important;
-    overflow: visible !important;
-}
-.acgn-incog-wrap > *,
-.acgn-incog-wrap .block,
-.acgn-incog-wrap .wrap,
-.acgn-incog-wrap label {
-    background: transparent !important;
-    border: none !important;
-    box-shadow: none !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    width: 100% !important;
-    height: 100% !important;
-    min-height: 0 !important;
-}
-.acgn-incog-wrap::before {
-    content: "";
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: 19px;
-    height: 19px;
-    transform: translate(-50%, -50%);
-    z-index: 3;
-    pointer-events: none;
-    background-repeat: no-repeat;
-    background-position: center;
-    background-size: 19px 19px;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23586070'%3E%3Cpath d='M12 4.5c-2.6 0-4.2.5-4.7 2.2L6.2 10.5H2.5a.75.75 0 0 0 0 1.5h19a.75.75 0 0 0 0-1.5h-3.7l-1.1-3.8C16.2 5 14.6 4.5 12 4.5zm-4.5 9a3.25 3.25 0 1 0 3.16 4h2.68a3.25 3.25 0 1 0 3.16-4 3.25 3.25 0 0 0-3.16 2.5h-2.68A3.25 3.25 0 0 0 7.5 13.5zm0 1.5a1.75 1.75 0 1 1 0 3.5 1.75 1.75 0 0 1 0-3.5zm9 0a1.75 1.75 0 1 1 0 3.5 1.75 1.75 0 0 1 0-3.5z'/%3E%3C/svg%3E");
-    transition: opacity 0.15s ease;
-}
-.dark .acgn-incog-wrap::before {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%2399A3B5'%3E%3Cpath d='M12 4.5c-2.6 0-4.2.5-4.7 2.2L6.2 10.5H2.5a.75.75 0 0 0 0 1.5h19a.75.75 0 0 0 0-1.5h-3.7l-1.1-3.8C16.2 5 14.6 4.5 12 4.5zm-4.5 9a3.25 3.25 0 1 0 3.16 4h2.68a3.25 3.25 0 1 0 3.16-4 3.25 3.25 0 0 0-3.16 2.5h-2.68A3.25 3.25 0 0 0 7.5 13.5zm0 1.5a1.75 1.75 0 1 1 0 3.5 1.75 1.75 0 0 1 0-3.5zm9 0a1.75 1.75 0 1 1 0 3.5 1.75 1.75 0 0 1 0-3.5z'/%3E%3C/svg%3E");
-}
-.acgn-incog-wrap input[type="checkbox"] {
-    position: absolute !important;
-    inset: 0 !important;
-    width: 100% !important;
-    height: 100% !important;
-    opacity: 0 !important;
-    margin: 0 !important;
-    cursor: pointer !important;
-    z-index: 4 !important;
-}
-.acgn-incog-wrap label,
-.acgn-incog-wrap label span {
-    margin: 0 !important;
-    padding: 0 !important;
-    width: 100% !important;
-    height: 100% !important;
-    font-size: 0 !important;
-    color: transparent !important;
-    cursor: pointer !important;
-}
-.acgn-incog-wrap:hover {
-    background: var(--bg-readonly) !important;
-}
-.acgn-incog-wrap:hover::before {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23181C24'%3E%3Cpath d='M12 4.5c-2.6 0-4.2.5-4.7 2.2L6.2 10.5H2.5a.75.75 0 0 0 0 1.5h19a.75.75 0 0 0 0-1.5h-3.7l-1.1-3.8C16.2 5 14.6 4.5 12 4.5zm-4.5 9a3.25 3.25 0 1 0 3.16 4h2.68a3.25 3.25 0 1 0 3.16-4 3.25 3.25 0 0 0-3.16 2.5h-2.68A3.25 3.25 0 0 0 7.5 13.5zm0 1.5a1.75 1.75 0 1 1 0 3.5 1.75 1.75 0 0 1 0-3.5zm9 0a1.75 1.75 0 1 1 0 3.5 1.75 1.75 0 0 1 0-3.5z'/%3E%3C/svg%3E");
-}
-.dark .acgn-incog-wrap:hover::before {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23F0F3F8'%3E%3Cpath d='M12 4.5c-2.6 0-4.2.5-4.7 2.2L6.2 10.5H2.5a.75.75 0 0 0 0 1.5h19a.75.75 0 0 0 0-1.5h-3.7l-1.1-3.8C16.2 5 14.6 4.5 12 4.5zm-4.5 9a3.25 3.25 0 1 0 3.16 4h2.68a3.25 3.25 0 1 0 3.16-4 3.25 3.25 0 0 0-3.16 2.5h-2.68A3.25 3.25 0 0 0 7.5 13.5zm0 1.5a1.75 1.75 0 1 1 0 3.5 1.75 1.75 0 0 1 0-3.5zm9 0a1.75 1.75 0 1 1 0 3.5 1.75 1.75 0 0 1 0-3.5z'/%3E%3C/svg%3E");
-}
-.acgn-incog-wrap:has(input:checked) {
-    background: var(--warn-bg) !important;
-    border: 1.5px solid var(--warn-bd) !important;
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn-bd) 24%, transparent) !important;
-}
-.acgn-incog-wrap:has(input:checked)::before {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%239A5B00'%3E%3Cpath d='M12 4.5c-2.6 0-4.2.5-4.7 2.2L6.2 10.5H2.5a.75.75 0 0 0 0 1.5h19a.75.75 0 0 0 0-1.5h-3.7l-1.1-3.8C16.2 5 14.6 4.5 12 4.5zm-4.5 9a3.25 3.25 0 1 0 3.16 4h2.68a3.25 3.25 0 1 0 3.16-4 3.25 3.25 0 0 0-3.16 2.5h-2.68A3.25 3.25 0 0 0 7.5 13.5zm0 1.5a1.75 1.75 0 1 1 0 3.5 1.75 1.75 0 0 1 0-3.5zm9 0a1.75 1.75 0 1 1 0 3.5 1.75 1.75 0 0 1 0-3.5z'/%3E%3C/svg%3E");
-}
-.dark .acgn-incog-wrap:has(input:checked)::before {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23FBBF24'%3E%3Cpath d='M12 4.5c-2.6 0-4.2.5-4.7 2.2L6.2 10.5H2.5a.75.75 0 0 0 0 1.5h19a.75.75 0 0 0 0-1.5h-3.7l-1.1-3.8C16.2 5 14.6 4.5 12 4.5zm-4.5 9a3.25 3.25 0 1 0 3.16 4h2.68a3.25 3.25 0 1 0 3.16-4 3.25 3.25 0 0 0-3.16 2.5h-2.68A3.25 3.25 0 0 0 7.5 13.5zm0 1.5a1.75 1.75 0 1 1 0 3.5 1.75 1.75 0 0 1 0-3.5zm9 0a1.75 1.75 0 1 1 0 3.5 1.75 1.75 0 0 1 0-3.5z'/%3E%3C/svg%3E");
-}
-.acgn-incog-wrap:hover::after {
-    content: "无痕模式：本次跳过历史库写入，并禁止向云盘/本地落盘导出";
-    position: absolute;
-    top: calc(100% + 8px);
-    right: 0;
-    z-index: 300;
-    width: 244px;
-    padding: 7px 10px;
-    border-radius: 6px;
-    background: #0D0F12;
-    color: #F0F3F8;
-    border: 1px solid #2C3340;
-    font-size: 12px;
-    line-height: 1.45;
-    font-weight: 400;
-    white-space: normal;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.30);
-    pointer-events: none;
-}
-.acgn-icon-btn {
-    position: relative !important;
-    width: 34px !important;
-    min-width: 34px !important;
-    height: 34px !important;
-    min-height: 34px !important;
-    padding: 0 !important;
-    font-size: 16px !important;
-    line-height: 1 !important;
-}
-.acgn-icon-btn:hover::after {
-    content: "切换浅色 / 暗色主题";
-    position: absolute;
-    top: calc(100% + 8px);
-    right: 0;
-    z-index: 300;
-    padding: 5px 9px;
-    border-radius: 6px;
-    background: #0D0F12;
-    color: #F0F3F8;
-    border: 1px solid #2C3340;
-    font-size: 12px;
-    white-space: nowrap;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.30);
-    pointer-events: none;
-}
-
-/* Always-Visible 34px Static Telemetry Strip (No Vertical Scrollbar) */
-.acgn-telemetry-strip {
-    background: var(--bg-shell) !important;
-    border: none !important;
-    border-radius: 0 !important;
-    padding: 0 16px !important;
-    margin: 0 !important;
-    height: 34px !important;
-    display: flex !important;
-    align-items: center !important;
-    overflow-x: auto !important;
-    overflow-y: hidden !important;
-    box-shadow: none !important;
-    box-sizing: border-box !important;
-}
-.acgn-telemetry-strip .acgn-telemetry-strip,
-.acgn-telemetry-strip > div,
-.acgn-telemetry-strip .prose,
-.acgn-telemetry-strip .md {
-    background: transparent !important;
-    border: none !important;
-    padding: 0 !important;
-    margin: 0 !important;
-    box-shadow: none !important;
-    width: 100% !important;
-    min-width: 0 !important;
-    overflow: hidden !important;
-    overflow-y: hidden !important;
-}
-.acgn-telemetry-strip p {
-    margin: 0 !important;
-    font-size: 13.5px !important;
-    line-height: 1.35 !important;
-    color: var(--text-main) !important;
-    white-space: nowrap !important;
-    font-variant-numeric: tabular-nums !important;
-}
-.acgn-telemetry-strip code {
-    background: var(--bg-input) !important;
-    color: var(--accent) !important;
-    border: 1px solid var(--bd-input) !important;
-    padding: 1px 6px !important;
-    border-radius: 4px !important;
-    font-size: 13px !important;
-    font-weight: 600 !important;
-    white-space: nowrap !important;
-}
-
-/* Flat Word-Style Tab Strip (Fixed 168px Slots — Zero Horizontal Shift on Tab Switch) */
-.gradio-container .tab-nav,
-.gradio-container [role="tablist"] {
-    display: grid !important;
-    grid-template-columns: repeat(5, 168px) !important;
-    justify-content: start !important;
-    align-items: stretch !important;
-    background: var(--bg-input) !important;
-    border: none !important;
-    border-bottom: 1px solid var(--bd-meta) !important;
-    border-radius: 0 !important;
-    padding: 0 12px !important;
-    gap: 2px !important;
-    box-shadow: none !important;
-    width: 100% !important;
-    box-sizing: border-box !important;
-    overflow-x: auto !important;
-    overflow-y: hidden !important;
-}
-.gradio-container .tab-nav button,
-.gradio-container [role="tablist"] button[role="tab"] {
-    width: 168px !important;
-    min-width: 168px !important;
-    max-width: 168px !important;
-    flex: 0 0 168px !important;
-    display: inline-flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    box-sizing: border-box !important;
-    border: none !important;
-    border-bottom: 2px solid transparent !important;
-    border-radius: 0 !important;
-    padding: 9px 10px !important;
-    margin: 0 !important;
-    font-size: 13.5px !important;
-    font-weight: 500 !important;
-    color: var(--text-meta) !important;
-    background: transparent !important;
-    box-shadow: none !important;
-    outline: none !important;
-    white-space: nowrap !important;
-    overflow: hidden !important;
-    text-overflow: ellipsis !important;
-}
-.gradio-container [role="tablist"] button[role="tab"]::after {
-    display: none !important;
-}
-.gradio-container .tab-nav button:hover,
-.gradio-container [role="tablist"] button[role="tab"]:hover {
-    background: var(--bg-readonly) !important;
-    color: var(--text-main) !important;
-}
-.gradio-container .tab-nav button.selected,
-.gradio-container [role="tablist"] button[role="tab"][aria-selected="true"],
-.gradio-container [role="tablist"] button[role="tab"].selected {
-    background: var(--accent-bg) !important;
-    color: var(--accent) !important;
-    border: none !important;
-    border-bottom: 2px solid var(--accent) !important;
-    font-weight: 700 !important;
-    outline: none !important;
-}
-
-/* Asymmetric Grids: `align-items: start` prevents Accordion expansion from deforming sibling panes */
-.acgn-quick-top {
-    display: grid !important;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 276px !important;
-    gap: 0 !important;
-    align-items: start !important;
-    width: 100% !important;
-    border-bottom: 1px solid var(--bd-meta) !important;
-}
-.acgn-quick-top > * { min-width: 0 !important; width: 100% !important; }
-
-.acgn-quick-bottom {
-    display: grid !important;
-    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr) !important;
-    gap: 0 !important;
-    align-items: start !important;
-    width: 100% !important;
-}
-.acgn-quick-bottom > * { min-width: 0 !important; width: 100% !important; }
-
-.acgn-book-grid {
-    display: grid !important;
-    grid-template-columns: 310px minmax(0, 1fr) 292px !important;
-    gap: 0 !important;
-    align-items: start !important;
-    width: 100% !important;
-}
-.acgn-book-grid > * { min-width: 0 !important; width: 100% !important; }
-
-.acgn-glossary-grid {
-    display: grid !important;
-    grid-template-columns: minmax(0, 1fr) 310px !important;
-    gap: 0 !important;
-    align-items: start !important;
-    width: 100% !important;
-}
-.acgn-glossary-grid > * { min-width: 0 !important; width: 100% !important; }
-
-.acgn-split-2 {
-    display: grid !important;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
-    gap: 10px !important;
-    align-items: start !important;
-    width: 100% !important;
-}
-.acgn-split-2 > * { min-width: 0 !important; width: 100% !important; }
-
-.acgn-rail-cta {
-    display: grid !important;
-    grid-template-columns: minmax(0, 1fr) 64px !important;
-    gap: 6px !important;
-    width: 100% !important;
-}
-.acgn-refine-bar {
-    display: grid !important;
-    grid-template-columns: 140px minmax(0, 1fr) 114px 114px !important;
-    gap: 8px !important;
-    align-items: center !important;
-    width: 100% !important;
-}
-.acgn-refine-bar > * { min-width: 0 !important; width: 100% !important; }
-
-.acgn-toolbar-3 {
-    display: grid !important;
-    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1.1fr) !important;
-    gap: 8px !important;
-    width: 100% !important;
-}
-/* Pixel-aligned inline input/dropdown + button bars (Tab 3 & Tab 4) */
-.acgn-inline-bar {
-    display: grid !important;
-    grid-template-columns: minmax(0, 1fr) 156px 116px !important;
-    gap: 8px !important;
-    align-items: center !important;
-    width: 100% !important;
-}
-.acgn-inline-bar > * { min-width: 0 !important; width: 100% !important; }
-.acgn-inline-bar-2 {
-    display: grid !important;
-    grid-template-columns: minmax(0, 1fr) 116px !important;
-    gap: 8px !important;
-    align-items: center !important;
-    width: 100% !important;
-}
-.acgn-inline-bar-2 > * { min-width: 0 !important; width: 100% !important; }
-.acgn-chap-head {
-    display: grid !important;
-    grid-template-columns: minmax(0, 1fr) 64px 64px !important;
-    gap: 6px !important;
-    align-items: center !important;
-    width: 100% !important;
-}
-.acgn-scan-head {
-    display: grid !important;
-    grid-template-columns: minmax(0, 1fr) auto !important;
-    gap: 8px !important;
-    align-items: center !important;
-    width: 100% !important;
-    margin: 2px 0 4px 0 !important;
-}
-.acgn-scan-head > * { min-width: 0 !important; }
-.acgn-scan-head button {
-    width: auto !important;
-    min-width: 0 !important;
-    white-space: nowrap !important;
-    padding: 0 10px !important;
-    height: 28px !important;
-    min-height: 28px !important;
-    font-size: 12px !important;
-    line-height: 1 !important;
-}
-.acgn-scan-status {
-    margin: 0 0 6px 0 !important;
-    font-size: 12px !important;
-    line-height: 1.4 !important;
-    color: var(--text-sub) !important;
-}
-
-/* Panes & Semantic Surfaces */
-.acgn-pane-src,
-.acgn-pane-zh {
-    padding: 10px 14px 14px 14px !important;
-    border-right: 1px solid var(--bd-meta) !important;
-    border-radius: 0 !important;
-    background: var(--bg-canvas) !important;
-}
-.acgn-pane-src {
-    box-shadow: inset 0 2px 0 var(--accent-src) !important;
-}
-.acgn-pane-zh {
-    box-shadow: inset 0 2px 0 var(--accent) !important;
-}
-.acgn-pane-main {
-    padding: 12px 14px !important;
-    background: var(--bg-canvas) !important;
-    border-right: 1px solid var(--bd-meta) !important;
-    border-radius: 0 !important;
-}
-.acgn-rail {
-    padding: 12px !important;
-    background: var(--bg-shell) !important;
-    border-radius: 0 !important;
-    gap: 0 !important;
-}
-.acgn-rail-left {
-    padding: 12px !important;
-    background: var(--bg-shell) !important;
-    border-right: 1px solid var(--bd-meta) !important;
-    border-radius: 0 !important;
-    gap: 8px !important;
-}
-/* Crisp hairline dividers between Right-Rail Parameter Sections */
-.acgn-rail-section {
-    padding: 9px 0 !important;
-    border-top: 1px solid var(--bd-input) !important;
-    margin-top: 6px !important;
-    background: transparent !important;
-}
-.acgn-rail-section:first-child {
-    border-top: none !important;
-    padding-top: 0 !important;
-    margin-top: 0 !important;
-}
-
-/* Surface ③: Static Non-Scrollable Transparent Meta / Status Strip (Single-Line Height Preserved) */
-.acgn-meta-line {
-    background: transparent !important;
-    border: none !important;
-    border-bottom: 1px solid var(--bd-meta) !important;
-    border-radius: 0 !important;
-    padding: 2px 2px 6px 2px !important;
-    margin: 0 0 6px 0 !important;
-    height: 28px !important;
-    min-height: 28px !important;
-    display: flex !important;
-    align-items: center !important;
-    box-shadow: none !important;
-    overflow: hidden !important;
-    overflow-y: hidden !important;
-    box-sizing: border-box !important;
-}
-.acgn-meta-line .acgn-meta-line,
-.acgn-meta-line > div,
-.acgn-meta-line .prose,
-.acgn-meta-line .md {
-    background: transparent !important;
-    border: none !important;
-    padding: 0 !important;
-    margin: 0 !important;
-    box-shadow: none !important;
-    width: 100% !important;
-    min-width: 0 !important;
-    overflow: hidden !important;
-    overflow-y: hidden !important;
-    max-height: 100% !important;
-}
-.acgn-meta-line p {
-    margin: 0 !important;
-    font-size: 12.5px !important;
-    line-height: 1.3 !important;
-    color: var(--text-meta) !important;
-    font-variant-numeric: tabular-nums !important;
-    white-space: nowrap !important;
-    overflow: hidden !important;
-    text-overflow: ellipsis !important;
-}
-.acgn-meta-wrap {
-    height: auto !important;
-    min-height: 24px !important;
-    overflow: visible !important;
-    overflow-y: visible !important;
-}
-.acgn-meta-wrap > div,
-.acgn-meta-wrap .prose,
-.acgn-meta-wrap .md {
-    overflow: visible !important;
-    overflow-y: visible !important;
-    max-height: none !important;
-}
-.acgn-meta-wrap p {
-    white-space: normal !important;
-}
-.acgn-sec-title,
-.acgn-sec-title > div,
-.acgn-sec-title .prose {
-    margin: 0 !important;
-    padding: 0 !important;
-    background: transparent !important;
-    border: none !important;
-}
-.acgn-sec-title p {
-    margin: 0 !important;
-    font-size: 12.5px !important;
-    font-weight: 600 !important;
-    color: var(--text-meta) !important;
-}
-
-/* Surface ① Writable Input vs Surface ② Read-Only Display */
-.acgn-write textarea,
-.acgn-write-sm textarea {
-    font-family: var(--acgn-font) !important;
-    font-size: 15px !important;
-    line-height: 1.85 !important;
-    letter-spacing: 0.015em !important;
-    padding: 10px 12px !important;
-    background: var(--bg-input) !important;
-    border: 1px solid var(--bd-input) !important;
-    border-radius: 6px !important;
-    color: var(--text-main) !important;
-    resize: none !important;
-}
-.acgn-write textarea:focus,
-.acgn-write-sm textarea:focus {
-    border-color: var(--accent) !important;
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent) !important;
-}
-.acgn-readonly textarea,
-.acgn-readonly-sm textarea {
-    font-family: var(--acgn-font) !important;
-    font-size: 15px !important;
-    line-height: 1.85 !important;
-    letter-spacing: 0.015em !important;
-    padding: 10px 12px !important;
-    background: var(--bg-readonly) !important;
-    border: 1px dashed var(--bd-ro) !important;
-    border-radius: 6px !important;
-    color: var(--text-main) !important;
-    resize: none !important;
-}
-.acgn-write textarea,
-.acgn-readonly textarea {
-    height: 336px !important;
-    min-height: 336px !important;
-    max-height: 336px !important;
-}
-.acgn-write-sm textarea,
-.acgn-readonly-sm textarea {
-    height: 168px !important;
-    min-height: 168px !important;
-    max-height: 168px !important;
-}
-.acgn-mono textarea {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
-    font-size: 12px !important;
-    line-height: 1.45 !important;
-    background: var(--bg-readonly) !important;
-    border: 1px dashed var(--bd-ro) !important;
-    height: 340px !important;
-    min-height: 340px !important;
-    max-height: 340px !important;
-    resize: none !important;
-}
-
-/* Single-Layer Solid Bordered Dropdowns & Inline Inputs (Zero Double-Box / Gray Label Block!) */
-.gradio-container .form:has(> .acgn-solid-dd),
-.acgn-rail .form,
-.acgn-rail-left .form,
-.acgn-solid-dd,
-.acgn-solid-dd .block,
-.acgn-solid-dd label,
-.acgn-solid-dd .container,
-.acgn-solid-dd .wrap {
-    border: none !important;
-    background: transparent !important;
-    box-shadow: none !important;
-    padding: 0 !important;
-}
-.acgn-solid-dd .wrap-inner {
-    background: var(--bg-input) !important;
-    border: 1px solid var(--bd-input) !important;
-    border-radius: 6px !important;
-    min-height: 34px !important;
-    height: 34px !important;
-    padding: 0 8px !important;
-    box-sizing: border-box !important;
-}
-.acgn-solid-dd .secondary-wrap {
-    border: none !important;
-    background: transparent !important;
-    box-shadow: none !important;
-    min-height: 0 !important;
-}
-.acgn-solid-dd input {
-    padding-right: 26px !important;
-    text-overflow: ellipsis !important;
-    color: var(--text-main) !important;
-    background: transparent !important;
-}
-.acgn-solid-input input,
-.acgn-solid-input textarea {
-    background: var(--bg-input) !important;
-    border: 1px solid var(--bd-input) !important;
-    border-radius: 6px !important;
-    min-height: 36px !important;
-    color: var(--text-main) !important;
-}
-.acgn-compact-upload {
-    background: transparent !important;
-    border: none !important;
-    padding: 0 !important;
-}
-.acgn-compact-upload .upload-container,
-.acgn-compact-upload button[aria-label*="upload"] {
-    height: 116px !important;
-    min-height: 116px !important;
-    max-height: 116px !important;
-    padding: 6px 12px 14px 12px !important;
-    margin: 0 !important;
-    display: flex !important;
-    flex-direction: column !important;
-    align-items: center !important;
-    justify-content: center !important;
-    gap: 2px !important;
-    background: var(--accent-bg) !important;
-    border: 1.5px dashed var(--accent) !important;
-    border-radius: 8px !important;
-    color: var(--accent) !important;
-    font-size: 12.5px !important;
-    line-height: 1.3 !important;
-    cursor: pointer !important;
-    transition: background 0.15s ease, border-style 0.15s ease !important;
-    box-sizing: border-box !important;
-}
-.acgn-compact-upload button[aria-label*="upload"] > div {
-    transform: translateY(-4px) !important;
-}
-.acgn-footer {
-    width: 100% !important;
-    margin-top: 14px !important;
-    padding: 10px 16px 4px 16px !important;
-    border-top: 1px solid var(--bd-meta) !important;
-    background: transparent !important;
-}
-.acgn-footer .acgn-footer,
-.acgn-footer > div,
-.acgn-footer .prose {
-    background: transparent !important;
-    border: none !important;
-    padding: 0 !important;
-    margin: 0 !important;
-    width: 100% !important;
-}
-.acgn-footer p {
-    margin: 0 !important;
-    text-align: center !important;
-    font-size: 12px !important;
-    color: var(--text-meta) !important;
-    letter-spacing: 0.015em !important;
-}
-.acgn-compact-upload button[aria-label*="upload"]:hover {
-    background: color-mix(in srgb, var(--accent) 22%, transparent) !important;
-    border-style: solid !important;
-}
-.acgn-compact-upload svg {
-    width: 20px !important;
-    height: 20px !important;
-    color: var(--accent) !important;
-    margin-bottom: 2px !important;
-}
-.acgn-glossary-table thead th,
-.acgn-glossary-table thead th * {
-    pointer-events: none !important;
-    user-select: none !important;
-    cursor: default !important;
-}
-.acgn-compact-form {
-    gap: 5px !important;
-}
-.acgn-compact-form .acgn-solid-input input {
-    min-height: 32px !important;
-    height: 32px !important;
-    padding: 4px 8px !important;
-}
-.dark .gradio-container ul.options,
-.dark .gradio-container .options {
-    background: var(--bg-input) !important;
-    border: 1px solid var(--bd-input) !important;
-    color: var(--text-main) !important;
-}
-.dark .gradio-container .options li:hover,
-.dark .gradio-container .options li.selected {
-    background: var(--accent-bg) !important;
-    color: #FFFFFF !important;
-}
-.acgn-chapter-list {
-    max-height: 240px !important;
-    overflow-y: auto !important;
-    padding: 6px 8px !important;
-    background: var(--bg-input) !important;
-    border: 1px solid var(--bd-input) !important;
-    border-radius: 6px !important;
-}
-
-/* Soft Luminous QC Dots (No Clown-Nose Emojis!) + Narrow Segment & Time Columns */
-.acgn-dot {
-    display: inline-block;
-    width: 7px;
-    height: 7px;
-    border-radius: 999px;
-    margin-right: 6px;
-    vertical-align: middle;
-}
-.acgn-dot-ok {
-    background: #22C55E;
-    box-shadow: 0 0 6px rgba(34, 197, 94, 0.65);
-}
-.acgn-dot-err {
-    background: #EF4444;
-    box-shadow: 0 0 6px rgba(239, 68, 68, 0.70);
-}
-.acgn-bi-table table {
-    table-layout: fixed !important;
-    width: 100% !important;
-}
-.acgn-bi-table th:nth-child(1),
-.acgn-bi-table td:nth-child(1) {
-    width: 74px !important;
-    white-space: nowrap !important;
-}
-.acgn-bi-table th:nth-child(4),
-.acgn-bi-table td:nth-child(4) {
-    width: 68px !important;
-    text-align: right !important;
-    white-space: nowrap !important;
-}
-
-/* Harmonized Buttons (36px standard, 30px sm) */
-.gradio-container button.primary,
-.gradio-container button.secondary,
-.gradio-container button.stop {
-    white-space: nowrap !important;
-    height: 36px !important;
-    min-height: 36px !important;
-    padding: 0 12px !important;
-    font-size: 13px !important;
-    display: inline-flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    border-radius: 6px !important;
-}
-.gradio-container button.sm {
-    height: 30px !important;
-    min-height: 30px !important;
-    font-size: 12.5px !important;
-    padding: 0 10px !important;
-}
-.gradio-container button.primary {
-    background: var(--accent) !important;
-    border: 1px solid var(--accent) !important;
-    color: #FFFFFF !important;
-    font-weight: 600 !important;
-    box-shadow: 0 1px 6px color-mix(in srgb, var(--accent) 28%, transparent) !important;
-}
-.gradio-container button.primary:hover {
-    background: var(--accent-hover) !important;
-    border-color: var(--accent-hover) !important;
-}
-.gradio-container button.secondary {
-    background: var(--bg-input) !important;
-    border: 1px solid var(--bd-input) !important;
-    color: var(--text-main) !important;
-    font-weight: 500 !important;
-}
-.gradio-container button.secondary:hover {
-    background: var(--bg-readonly) !important;
-}
-.gradio-container button.stop {
-    background: var(--err-bg) !important;
-    border: 1px solid var(--err-bd) !important;
-    color: var(--err) !important;
-    font-weight: 600 !important;
-}
-.gradio-container button.stop:hover {
-    background: var(--err) !important;
-    border-color: var(--err) !important;
-    color: #FFFFFF !important;
-}
-
-/* Crisp Checkbox & Radio Borders */
-.gradio-container input[type="checkbox"],
-.gradio-container input[type="radio"] {
-    border: 1.5px solid var(--bd-input) !important;
-    background-color: var(--bg-input) !important;
-}
-.gradio-container input[type="checkbox"]:checked,
-.gradio-container input[type="radio"]:checked {
-    border-color: var(--accent) !important;
-    background-color: var(--accent) !important;
-}
-
-.acgn-dl-slot { margin-top: 6px; }
-.acgn-dl-fallback-btn {
-    display: inline-block;
-    padding: 7px 14px;
-    border-radius: 6px;
-    background: var(--accent);
-    color: #ffffff !important;
-    text-decoration: none !important;
-    font-size: 12.5px;
-    font-weight: 600;
-}
-.acgn-dl-fallback-btn:hover { background: var(--accent-hover); }
-.acgn-hidden-bridge {
-    display: none !important;
-    height: 0 !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    overflow: hidden !important;
-}
-
-@media (max-width: 980px) {
-    .acgn-ribbon-row,
-    .acgn-quick-top,
-    .acgn-quick-bottom,
-    .acgn-book-grid,
-    .acgn-glossary-grid,
-    .acgn-refine-bar,
-    .acgn-inline-bar {
-        grid-template-columns: minmax(0, 1fr) !important;
-    }
-}
-"""
 
 
 def _build_ui_theme(gr_module: Any) -> Any:
@@ -1195,6 +110,20 @@ class QuickSessionState:
     chunk_origins: List[Tuple[int, int, str]] = dataclasses.field(default_factory=list)
 
 
+@dataclasses.dataclass
+class _SessionCache:
+    owner: QuickSessionState
+    source_key: Optional[Tuple[str, ...]] = None
+    source_text: str = ""
+    registry_key: object = None
+    registry: Optional[DocumentNameRegistry] = None
+    table_key: object = None
+    table_rows: Tuple[Tuple[str, ...], ...] = ()
+    table_seconds: float = 0.0
+    table_builds: int = 0
+    table_hits: int = 0
+
+
 def _preview_line(text: str, max_len: int = 44) -> str:
     flat = (text or "").replace("\r", " ").replace("\n", " ⏎ ").strip()
     if len(flat) <= max_len:
@@ -1227,6 +156,76 @@ class WorkbenchController:
 
         self._lock = threading.RLock()
         self.quick_session = QuickSessionState()
+        self._session_cache = _SessionCache(self.quick_session)
+
+    def _set_session_locked(self, session: QuickSessionState) -> None:
+        self.quick_session = session
+        self._session_cache = _SessionCache(session)
+
+    def _invalidate_session_caches(self) -> None:
+        with self._lock:
+            self._session_cache = _SessionCache(self.quick_session)
+
+    def _clear_quick_session(self) -> None:
+        with self._lock:
+            self._set_session_locked(QuickSessionState())
+
+    def _cache_for_session_locked(self, session: QuickSessionState) -> _SessionCache:
+        if self.quick_session is not session:
+            raise ValueError("会话已切换，请重新选择分段")
+        if self._session_cache.owner is not session:
+            self._session_cache = _SessionCache(session)
+        return self._session_cache
+
+    def _registry_for_session(
+        self, session: QuickSessionState, entries: Sequence[GlossaryEntry], policy: NamingPolicy,
+    ) -> DocumentNameRegistry:
+        started = time.perf_counter()
+        with self._lock:
+            cache = self._cache_for_session_locked(session)
+            source_key = tuple(c.src_text for c in session.chunks if c.src_text)
+            entries = tuple(entries)
+            key = (session.work_id, policy.value, source_key, entries)
+            hit = cache.registry is not None and cache.registry_key == key
+            if hit:
+                registry = cache.registry
+            else:
+                if cache.source_key != source_key:
+                    cache.source_key = source_key
+                    cache.source_text = "\n".join(source_key)
+                text = cache.source_text
+        if not hit:
+            registry = build_document_name_registry(text, manual_entries=entries, naming_policy=policy)
+            with self._lock:
+                current = self._cache_for_session_locked(session)
+                if key[:3] != (session.work_id, policy.value, tuple(c.src_text for c in session.chunks if c.src_text)):
+                    raise ValueError("原文或作品已更新，请重试")
+                current.registry_key, current.registry = key, registry
+        log_stage_timings(self.logger, {"registry": time.perf_counter() - started},
+                          chunks=len(source_key), terms=len(entries), cache_hit=int(hit))
+        return registry
+
+    def _table_for_session(
+        self, session: QuickSessionState, chunks: Sequence[ChunkTranslationResult], *, record: bool = True,
+    ) -> List[List[str]]:
+        started = time.perf_counter()
+        with self._lock:
+            cache = self._cache_for_session_locked(session)
+            key = (session.work_id, tuple(
+                (c.index, c.src_text, c.text, tuple(c.flags), c.elapsed_sec) for c in chunks))
+            hit = cache.table_key == key
+            if not hit:
+                cache.table_rows = tuple(tuple(row) for row in self.build_bilingual_table_rows(chunks))
+                cache.table_key = key
+                cache.table_builds += 1
+            else:
+                cache.table_hits += 1
+            rows = [list(row) for row in cache.table_rows]
+            elapsed = time.perf_counter() - started
+            cache.table_seconds += elapsed
+        if record:
+            log_stage_timings(self.logger, {"table": elapsed}, rows=len(rows), cache_hit=int(hit))
+        return rows
 
     # ------------------------------------------------------------------
     # Shared Formatting & Metadata Helpers
@@ -1253,6 +252,12 @@ class WorkbenchController:
         """Deterministically scan Japanese text for candidate character names & append to extra glossary."""
         if not (jp_text or "").strip():
             return existing_extra_text or "", "⚠️ 请先粘贴日文原文后再扫描。"
+        return self._append_candidate_names(jp_text, work_id, existing_extra_text)
+
+    def _append_candidate_names(
+        self, jp_text: str, work_id: str, existing_extra_text: str,
+    ) -> Tuple[str, str]:
+        """Shared scan, filtering and append step after each public entry validates its input."""
         profile = (
             self.glossary_store.get_work(work_id)
             or self.glossary_store.ensure_default_work()
@@ -1274,7 +279,7 @@ class WorkbenchController:
         merged_text = f"{base}\n{appended_block}" if base else appended_block
         return (
             merged_text,
-            f"✅ 新增 **{len(candidates)}** 条候选人名（可直接修改中间列译名或删除误检）",
+            f"✅ 新增 **{len(candidates)}** 条（可改译名/删误检）",
         )
 
     def scan_candidate_names_for_book(
@@ -1305,29 +310,7 @@ class WorkbenchController:
         combined_text = "\n\n".join(ch.jp_text for ch in target_chapters if ch.jp_text)
         if not combined_text.strip():
             return existing_extra_text or "", "⚠️ 所选章节为空，未扫描到文本。"
-        profile = (
-            self.glossary_store.get_work(work_id)
-            or self.glossary_store.ensure_default_work()
-        )
-        existing_extra = parse_glossary(existing_extra_text or "", source="manual")
-        existing_all = merge_glossaries(existing_extra, profile.entries)
-        candidates = extract_candidate_glossary_entries(
-            combined_text,
-            existing_entries=existing_all,
-            max_candidates=24,
-        )
-        if not candidates:
-            return (
-                existing_extra_text or "",
-                "ℹ️ 未发现新的候选人名（已有条目均在作品库或临时表中）。",
-            )
-        appended_block = format_glossary_entries(candidates)
-        base = (existing_extra_text or "").strip()
-        merged_text = f"{base}\n{appended_block}" if base else appended_block
-        return (
-            merged_text,
-            f"✅ 新增 **{len(candidates)}** 条候选人名（可直接修改中间列译名或删除误检）",
-        )
+        return self._append_candidate_names(combined_text, work_id, existing_extra_text)
 
     def format_runtime_overview(self, incognito: bool = False) -> str:
         incog_badge = (
@@ -1471,7 +454,7 @@ class WorkbenchController:
             return
 
         with self._lock:
-            self.quick_session = QuickSessionState(
+            session = QuickSessionState(
                 history_task_id=None,
                 work_id=work_profile.work_id,
                 work_title=work_profile.title,
@@ -1484,6 +467,7 @@ class WorkbenchController:
                 chunks=[],
                 chunk_origins=[],
             )
+            self._set_session_locked(session)
 
         yield (
             f"🚀 请求已抵达后端（非空白 {non_ws_len} 字，模式：{mode_key}，策略：{policy.value}），正在切分段落...",
@@ -1502,8 +486,9 @@ class WorkbenchController:
         final_chunks: List[ChunkTranslationResult] = []
         final_zh = ""
         last_banner = ""
+        ui_sec = 0.0
 
-        async for ev in self.infer_client.translate_document_stream_events(
+        async with contextlib.aclosing(self.infer_client.translate_document_stream_events(
             raw_jp_text=jp_text,
             raw_glossary=extra_glossary_text or "",
             glossary_entries=work_profile.entries,
@@ -1513,32 +498,42 @@ class WorkbenchController:
             normalize_quotes=bool(normalize_quotes),
             yuri_pronoun_alert=bool(yuri_pronoun_alert),
             heartbeat_interval_sec=1.5,
-        ):
-            completed_so_far = [r for r in ev.results if r is not None]
-            with self._lock:
-                self.quick_session.chunks = list(completed_so_far)
-                self.quick_session.chunk_origins = [(0, c.index, "") for c in completed_so_far]
-            table_rows = self.build_bilingual_table_rows(completed_so_far)
-            last_banner = ev.progress_banner
-            final_zh = ev.assembled_text
-            if ev.done:
-                final_chunks = completed_so_far
-            else:
-                yield (
-                    ev.progress_banner,
-                    ev.assembled_text,
-                    table_rows,
-                    [],
-                    None,
-                    f"已完成 {len(completed_so_far)} 段，全部完成后可逐段点选精修...",
-                    "",
-                    "",
-                    self.logger.dump_text(),
-                    self.health_monitor.format_status_bar(),
+        )) as events:
+            async for ev in events:
+                ui_started = time.perf_counter()
+                completed_so_far = [r for r in ev.results if r is not None]
+                with self._lock:
+                    if self.quick_session is not session:
+                        return
+                    session.chunks = list(completed_so_far)
+                    session.chunk_origins = [(0, c.index, "") for c in completed_so_far]
+                table_rows = self._table_for_session(
+                    session, completed_so_far, record=False,
                 )
+                ui_sec += time.perf_counter() - ui_started
+                last_banner = ev.progress_banner
+                final_zh = ev.assembled_text
+                if ev.done:
+                    final_chunks = completed_so_far
+                else:
+                    yield (
+                        ev.progress_banner,
+                        ev.assembled_text,
+                        table_rows,
+                        [],
+                        None,
+                        f"已完成 {len(completed_so_far)} 段，全部完成后可逐段点选精修...",
+                        "",
+                        "",
+                        self.logger.dump_text(),
+                        self.health_monitor.format_status_bar(),
+                    )
 
         elapsed = time.perf_counter() - t0
         task_title_hint = f"{work_profile.title} 快翻 ({non_ws_len}字)"
+        persistence_started = time.perf_counter()
+        with self._lock:
+            self._cache_for_session_locked(session)
         saved_task_id = self.history_store.record_quick_task(
             title=task_title_hint,
             work_id=work_profile.work_id,
@@ -1555,31 +550,28 @@ class WorkbenchController:
             elapsed_sec=elapsed,
             incognito=bool(incognito),
         )
+        log_stage_timings(self.logger, {"persistence": time.perf_counter() - persistence_started}, chunks=len(final_chunks))
 
         with self._lock:
-            self.quick_session = QuickSessionState(
-                history_task_id=saved_task_id,
-                work_id=work_profile.work_id,
-                work_title=work_profile.title,
-                naming_policy=policy.value,
-                mode=mode_key,
-                normalize_quotes=bool(normalize_quotes),
-                yuri_pronoun_alert=bool(yuri_pronoun_alert),
-                extra_glossary_text=extra_glossary_text or "",
-                source_jp_text=jp_text,
-                chunks=list(final_chunks),
-                chunk_origins=[(0, c.index, "") for c in final_chunks],
-            )
+            self._cache_for_session_locked(session)
+            session.history_task_id = saved_task_id
+            session.chunks = list(final_chunks)
+            session.chunk_origins = [(0, c.index, "") for c in final_chunks]
 
         dd_choices = self.build_chunk_dropdown_choices(final_chunks)
         first_choice = dd_choices[0] if dd_choices else None
         sel_info, sel_jp, sel_zh = self.inspect_chunk_by_label(first_choice)
         persist_badge = "（🕵️ 无痕未落盘）" if incognito else "（💾 已同步保存历史）"
 
+        final_table_rows = self._table_for_session(session, final_chunks, record=False)
+        with self._lock:
+            cache = self._cache_for_session_locked(session)
+            log_stage_timings(self.logger, {"ui": ui_sec, "table": cache.table_seconds},
+                              rows=len(final_table_rows), table_builds=cache.table_builds, table_hits=cache.table_hits)
         yield (
             f"{last_banner} {persist_badge}",
             final_zh,
-            self.build_bilingual_table_rows(final_chunks),
+            final_table_rows,
             dd_choices,
             first_choice,
             sel_info,
@@ -1641,6 +633,9 @@ class WorkbenchController:
             if idx < 0 or idx >= len(sess.chunks):
                 raise ValueError(f"无效的段号: {chunk_label}")
             target_chunk = sess.chunks[idx]
+            target_snapshot = dataclasses.asdict(target_chunk)
+            source_snapshot = tuple(c.src_text for c in sess.chunks)
+            work_snapshot = sess.work_id
             chap_idx, orig_chunk_idx, _ = (
                 sess.chunk_origins[idx]
                 if idx < len(sess.chunk_origins)
@@ -1663,14 +658,12 @@ class WorkbenchController:
             base_glossary = merge_glossaries(session_extra_entries, work_profile.entries)
 
         policy = parse_naming_policy(naming_policy_choice or sess.naming_policy)
-        session_full_jp = "\n".join(c.src_text for c in sess.chunks if c.src_text)
-        retune_registry = build_document_name_registry(
-            session_full_jp,
-            manual_entries=merge_glossaries(
+        retune_registry = self._registry_for_session(
+            sess, merge_glossaries(
                 parse_glossary(single_extra_glossary or "", source="manual"),
                 base_glossary,
             ),
-            naming_policy=policy,
+            policy,
         )
         updated = await self.infer_client.retranslate_single_chunk(
             chunk_index=idx,
@@ -1690,11 +683,16 @@ class WorkbenchController:
         )
 
         with self._lock:
+            self._cache_for_session_locked(sess)
+            if (idx >= len(sess.chunks) or sess.chunks[idx] is not target_chunk or sess.work_id != work_snapshot
+                    or tuple(c.src_text for c in sess.chunks) != source_snapshot
+                    or dataclasses.asdict(target_chunk) != target_snapshot):
+                raise ValueError("当前分段已更新，请重新选择分段")
             self.quick_session.chunks[idx] = updated
             assembled = self.assemble_session_zh(
                 self.quick_session.chunks, self.quick_session.chunk_origins
             )
-            rows = self.build_bilingual_table_rows(self.quick_session.chunks)
+            rows = self._table_for_session(sess, self.quick_session.chunks)
             task_id = self.quick_session.history_task_id
 
         db_chunk = dataclasses.replace(updated, index=orig_chunk_idx)
@@ -1734,6 +732,9 @@ class WorkbenchController:
             if idx < 0 or idx >= len(sess.chunks):
                 raise ValueError(f"无效的段号: {chunk_label}")
             orig = sess.chunks[idx]
+            original_snapshot = dataclasses.asdict(orig)
+            source_snapshot = tuple(c.src_text for c in sess.chunks)
+            work_snapshot = sess.work_id
             chap_idx, orig_chunk_idx, _ = (
                 sess.chunk_origins[idx]
                 if idx < len(sess.chunk_origins)
@@ -1750,12 +751,7 @@ class WorkbenchController:
             )
 
         policy = parse_naming_policy(naming_policy_choice or sess.naming_policy)
-        session_full_jp = "\n".join(c.src_text for c in sess.chunks if c.src_text)
-        doc_registry = build_document_name_registry(
-            session_full_jp,
-            manual_entries=base_glossary,
-            naming_policy=policy,
-        )
+        doc_registry = self._registry_for_session(sess, base_glossary, policy)
         plan = resolve_chunk_glossary(
             orig.src_text,
             base_glossary,
@@ -1783,11 +779,16 @@ class WorkbenchController:
             flags=qc_flags,
         )
         with self._lock:
+            self._cache_for_session_locked(sess)
+            if (idx >= len(sess.chunks) or sess.chunks[idx] is not orig or sess.work_id != work_snapshot
+                    or tuple(c.src_text for c in sess.chunks) != source_snapshot
+                    or dataclasses.asdict(orig) != original_snapshot):
+                raise ValueError("当前分段已更新，请重新选择分段")
             self.quick_session.chunks[idx] = updated
             assembled = self.assemble_session_zh(
                 self.quick_session.chunks, self.quick_session.chunk_origins
             )
-            rows = self.build_bilingual_table_rows(self.quick_session.chunks)
+            rows = self._table_for_session(sess, self.quick_session.chunks)
             task_id = self.quick_session.history_task_id
 
         db_chunk = dataclasses.replace(updated, index=orig_chunk_idx)
@@ -1986,7 +987,7 @@ class WorkbenchController:
             origins.append((rec.chapter_index, rec.chunk_index, rec.chapter_title))
 
         with self._lock:
-            self.quick_session = QuickSessionState(
+            self._set_session_locked(QuickSessionState(
                 history_task_id=detail.summary.task_id,
                 work_id=detail.summary.work_id,
                 work_title=detail.summary.work_title,
@@ -1998,7 +999,8 @@ class WorkbenchController:
                 source_jp_text=detail.source_jp_text,
                 chunks=chunk_results,
                 chunk_origins=origins,
-            )
+            ))
+            session = self.quick_session
 
         dd_choices = self.build_chunk_dropdown_choices(chunk_results)
         first_choice = dd_choices[0] if dd_choices else None
@@ -2017,7 +1019,7 @@ class WorkbenchController:
             format_naming_policy_choice(detail.summary.naming_policy),
             detail.extra_glossary_text,
             detail.assembled_zh_text,
-            self.build_bilingual_table_rows(chunk_results),
+            self._table_for_session(session, chunk_results),
             dd_choices,
             first_choice,
             sel_info,
@@ -2051,6 +1053,79 @@ def build_gradio_app(controller: WorkbenchController) -> Any:
         blocks_kwargs["css"] = UI_CUSTOM_CSS
     if ui_theme is not None and "theme" in blocks_params:
         blocks_kwargs["theme"] = ui_theme
+    if "js" in blocks_params:
+        blocks_kwargs["js"] = """() => {
+            if (window.__acgnParticlesInit) return;
+            window.__acgnParticlesInit = true;
+            if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+            const canvas = document.createElement('canvas');
+            canvas.id = 'acgn-bg-particles';
+            Object.assign(canvas.style, {
+                position: 'fixed',
+                inset: '0',
+                width: '100vw',
+                height: '100vh',
+                pointerEvents: 'none',
+                zIndex: '9',
+            });
+            document.body.appendChild(canvas);
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return;
+            let w = 0, h = 0, dpr = 1;
+            const resize = () => {
+                dpr = Math.min(window.devicePixelRatio || 1, 2);
+                w = window.innerWidth;
+                h = window.innerHeight;
+                canvas.width = Math.floor(w * dpr);
+                canvas.height = Math.floor(h * dpr);
+                ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            };
+            resize();
+            window.addEventListener('resize', resize, { passive: true });
+            const COUNT = 24;
+            const paletteLight = ['167, 139, 250', '234, 179, 8', '196, 181, 253', '245, 208, 92'];
+            const paletteDark = ['196, 181, 253', '253, 224, 71', '167, 139, 250', '250, 204, 21'];
+            const particles = Array.from({ length: COUNT }, (_, i) => ({
+                x: Math.random() * w,
+                y: Math.random() * h,
+                r: 1.8 + Math.random() * 2.4,
+                vx: (Math.random() - 0.5) * 0.24,
+                vy: -(0.10 + Math.random() * 0.22),
+                alpha: 0.18 + Math.random() * 0.16,
+                ci: i % 4,
+                phase: Math.random() * Math.PI * 2,
+            }));
+            let rafId = null;
+            const tick = () => {
+                if (document.hidden) { rafId = null; return; }
+                ctx.clearRect(0, 0, w, h);
+                const isDark = document.documentElement.classList.contains('dark')
+                    || document.body.classList.contains('dark')
+                    || document.documentElement.getAttribute('data-theme') === 'dark';
+                const pal = isDark ? paletteDark : paletteLight;
+                for (const p of particles) {
+                    p.phase += 0.012;
+                    p.x += p.vx + Math.sin(p.phase) * 0.08;
+                    p.y += p.vy;
+                    if (p.y < -10) { p.y = h + 10; p.x = Math.random() * w; }
+                    if (p.x < -10) p.x = w + 10;
+                    if (p.x > w + 10) p.x = -10;
+                    const a = p.alpha * (0.78 + 0.22 * Math.sin(p.phase * 1.4));
+                    const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * 2.4);
+                    grad.addColorStop(0, `rgba(${pal[p.ci]}, ${a.toFixed(3)})`);
+                    grad.addColorStop(1, `rgba(${pal[p.ci]}, 0)`);
+                    ctx.fillStyle = grad;
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, p.r * 2.4, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                rafId = requestAnimationFrame(tick);
+            };
+            document.addEventListener('visibilitychange', () => {
+                if (!document.hidden && rafId === null) rafId = requestAnimationFrame(tick);
+            });
+            rafId = requestAnimationFrame(tick);
+        }"""
 
     with gr.Blocks(**blocks_kwargs) as demo:
         # True Fixed Sticky Word-Style Topbar + Always-Visible 34px Telemetry Bar
@@ -2101,10 +1176,11 @@ def build_gradio_app(controller: WorkbenchController) -> Any:
                 with gr.Row(elem_classes=["acgn-quick-top"]):
                     # Pane 1: Writable Japanese Input (Surface ① #FFFFFF solid border)
                     with gr.Column(elem_classes=["acgn-pane-src"]):
-                        char_counter_md = gr.Markdown(
-                            value=controller.count_jp_chars_markdown(""),
-                            elem_classes=["acgn-meta-line"],
-                        )
+                        with gr.Row(elem_classes=["acgn-src-meta-bar"]):
+                            char_counter_md = gr.Markdown(
+                                value=controller.count_jp_chars_markdown(""),
+                                elem_classes=["acgn-meta-line"],
+                            )
                         jp_input_box = gr.Textbox(
                             label="1 · 日文原文（可编辑）",
                             placeholder="在此粘贴日文轻小说 / Pixiv / 百合同人正文...",
@@ -2115,10 +1191,16 @@ def build_gradio_app(controller: WorkbenchController) -> Any:
 
                     # Pane 2: Read-Only Chinese Output (Surface ② #F2F4F8 soft dashed border)
                     with gr.Column(elem_classes=["acgn-pane-zh"]):
-                        progress_md = gr.Markdown(
-                            value="等待输入待翻译日文文本",
-                            elem_classes=["acgn-meta-line"],
-                        )
+                        with gr.Row(elem_classes=["acgn-zh-meta-bar"]):
+                            progress_md = gr.Markdown(
+                                value="等待输入待翻译日文文本",
+                                elem_classes=["acgn-meta-line"],
+                            )
+                            copy_zh_btn = gr.Button(
+                                "📋 复制译文",
+                                variant="secondary",
+                                size="sm",
+                            )
                         zh_output_box = gr.Textbox(
                             label="2 · 简体中文译文（只读预览）",
                             lines=14,
@@ -2159,25 +1241,27 @@ def build_gradio_app(controller: WorkbenchController) -> Any:
                             )
                         with gr.Column(elem_classes=["acgn-rail-section"]):
                             with gr.Accordion("＋ 临时补充术语（高于作品库）", open=False):
-                                with gr.Row(elem_classes=["acgn-scan-head"]):
-                                    gr.Markdown("原文=译文=备注", elem_classes=["acgn-sec-title"])
-                                    scan_names_btn = gr.Button(
-                                        "🔍 扫描人名",
-                                        variant="secondary",
-                                        size="sm",
+                                with gr.Column(elem_classes=["acgn-scan-box"]):
+                                    with gr.Row(elem_classes=["acgn-scan-head"]):
+                                        gr.Markdown("原文=译文=备注", elem_classes=["acgn-sec-title"])
+                                        scan_names_btn = gr.Button(
+                                            "🔍 扫描人名",
+                                            variant="secondary",
+                                            size="sm",
+                                        )
+                                    scan_names_status_md = gr.Markdown(
+                                        "",
+                                        visible=False,
+                                        elem_classes=["acgn-scan-status"],
                                     )
-                                scan_names_status_md = gr.Markdown(
-                                    "",
-                                    visible=False,
-                                    elem_classes=["acgn-scan-status"],
-                                )
-                                extra_glossary_box = gr.Textbox(
-                                    show_label=False,
-                                    placeholder="先輩=学姐=临时覆盖\n高松燈=高松燈=原名锁定",
-                                    lines=4,
-                                    max_lines=6,
-                                    elem_classes=["acgn-solid-input"],
-                                )
+                                    extra_glossary_box = gr.Textbox(
+                                        show_label=False,
+                                        container=False,
+                                        placeholder="先輩=学姐=临时覆盖\n高松燈=高松燈=原名锁定",
+                                        lines=3,
+                                        max_lines=6,
+                                        elem_classes=["acgn-solid-input"],
+                                    )
 
                 # Bottom Dock: 4-Col Narrow-Index/Time Table (5fr) + Clean Refinement Pane (7fr)
                 with gr.Row(elem_classes=["acgn-quick-bottom"]):
@@ -2310,24 +1394,26 @@ def build_gradio_app(controller: WorkbenchController) -> Any:
                             book_yuri_alert_chk = gr.Checkbox(
                                 value=True, label="百合同人“他”字误译告警"
                             )
-                            with gr.Row(elem_classes=["acgn-scan-head"]):
-                                gr.Markdown("整书临时补充术语", elem_classes=["acgn-sec-title"])
-                                book_scan_names_btn = gr.Button(
-                                    "🔍 扫描人名",
-                                    variant="secondary",
-                                    size="sm",
+                            with gr.Column(elem_classes=["acgn-scan-box"]):
+                                with gr.Row(elem_classes=["acgn-scan-head"]):
+                                    gr.Markdown("整书临时补充术语", elem_classes=["acgn-sec-title"])
+                                    book_scan_names_btn = gr.Button(
+                                        "🔍 扫描人名",
+                                        variant="secondary",
+                                        size="sm",
+                                    )
+                                book_scan_names_status_md = gr.Markdown(
+                                    "",
+                                    visible=False,
+                                    elem_classes=["acgn-scan-status"],
                                 )
-                            book_scan_names_status_md = gr.Markdown(
-                                "",
-                                visible=False,
-                                elem_classes=["acgn-scan-status"],
-                            )
-                            book_extra_glossary_box = gr.Textbox(
-                                show_label=False,
-                                placeholder="先輩=学姐=临时覆盖\n高松燈=高松燈=原名锁定",
-                                lines=3,
-                                elem_classes=["acgn-solid-input"],
-                            )
+                                book_extra_glossary_box = gr.Textbox(
+                                    show_label=False,
+                                    container=False,
+                                    placeholder="先輩=学姐=临时覆盖\n高松燈=高松燈=原名锁定",
+                                    lines=3,
+                                    elem_classes=["acgn-solid-input"],
+                                )
 
                     with gr.Column(elem_classes=["acgn-pane-main"]):
                         with gr.Row(elem_classes=["acgn-toolbar-3"]):
@@ -2563,6 +1649,7 @@ def build_gradio_app(controller: WorkbenchController) -> Any:
         # Event Wiring (User-initiated `.input` avoids programmatic `.change` cascades)
         # ======================================================================
         def _sync_work_selection(work_id: str):
+            controller._invalidate_session_caches()
             p = controller.glossary_store.get_work(work_id) or controller.glossary_store.ensure_default_work()
             pol_ui = format_naming_policy_choice(p.naming_policy)
             rows = controller.get_work_entries_rows(p.work_id) or [["", "", ""]]
@@ -2639,7 +1726,21 @@ def build_gradio_app(controller: WorkbenchController) -> Any:
             queue=False,
         )
 
+        copy_zh_btn.click(
+            fn=None,
+            inputs=[zh_output_box],
+            outputs=[],
+            js="""(txt) => {
+                if (!txt) return;
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(txt).catch(() => {});
+                }
+            }""",
+            queue=False,
+        )
+
         def _clear_quick_panel():
+            controller._clear_quick_session()
             return (
                 "",
                 controller.count_jp_chars_markdown(""),

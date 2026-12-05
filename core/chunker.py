@@ -535,23 +535,12 @@ def parse_glossary(raw_glossary: str, source: str = "manual") -> List[GlossaryEn
                 dst = right.strip()
         if src and dst and src not in seen:
             seen.add(src)
-            kind = ""
-            reading = ""
-            if note:
-                km = _NOTE_KIND_RE.search(note)
-                if km:
-                    kind = km.group(1).lower()
-                rm = _NOTE_READING_RE.search(note)
-                if rm:
-                    reading = rm.group(1).strip()
             entries.append(
                 GlossaryEntry(
                     src=src,
                     dst=dst,
                     note=note,
                     source=source,
-                    kind=kind,
-                    reading=reading,
                 )
             )
 
@@ -1440,6 +1429,13 @@ _UNKNOWN_STUTTER_HONORIFICS: Tuple[str, ...] = (
     "くん",
     "様",
 )
+_UNKNOWN_STUTTER_HONORIFIC_RE = re.compile(
+    rf"({'|'.join(re.escape(s) for s in _UNKNOWN_STUTTER_HONORIFICS)}){_SUFFIX_COMPOUND_GUARD}"
+)
+_UNKNOWN_HONORIFIC_ORDINARY_CONTINUATIONS = {
+    "ちゃん": ("と",), "さん": ("ざん", "ぽ", "か", "せい", "こう", "すう"),
+    "さま": ("ざま", "よ"),
+}
 
 
 def _is_validated_name_with_honorific(src: str) -> bool:
@@ -1545,16 +1541,11 @@ def _find_unknown_stutter_honorific_occurrences(
             for s, e, _, suffix in _find_unknown_stutter_honorific_occurrences(normalized)
         ]
     hits: List[Tuple[int, int, str, str]] = []
-    suffix_alt = "|".join(re.escape(s) for s in _UNKNOWN_STUTTER_HONORIFICS)
-    for m in re.finditer(rf"({suffix_alt}){_SUFFIX_COMPOUND_GUARD}", chunk_text):
+    for m in _UNKNOWN_STUTTER_HONORIFIC_RE.finditer(chunk_text):
         suf_start, suf_end = m.start(1), m.end(1)
         suffix = m.group(1)
         # With no known name, ちゃんと is an ordinary adverb, not evidence for an honorific.
-        ordinary_continuations = {
-            "ちゃん": ("と",), "さん": ("ざん", "ぽ", "か", "せい", "こう", "すう"),
-            "さま": ("ざま", "よ"),
-        }
-        if chunk_text.startswith(ordinary_continuations.get(suffix, ()), suf_end):
+        if chunk_text.startswith(_UNKNOWN_HONORIFIC_ORDINARY_CONTINUATIONS.get(suffix, ()), suf_end):
             continue
         # Look left up to 12 chars, stopping at sentence/quote/newline boundaries
         win_start = max(0, suf_start - 12)
@@ -1684,11 +1675,9 @@ def resolve_chunk_glossary(
         if not exact_matches and not stutter_matches:
             continue
         hard_mask = _should_hard_mask_entry(entry)
-        hit_found = False
 
         if exact_matches:
             for m in exact_matches:
-                hit_found = True
                 surface = m.group(0)
                 rendered = _render_protected_target(entry, surface, "") if hard_mask else ""
                 candidate_hits.append(
@@ -1710,7 +1699,6 @@ def resolve_chunk_glossary(
 
         if stutter_matches:
             for s_start, s_end, s_kind in stutter_matches:
-                hit_found = True
                 surface = chunk_text[s_start:s_end]
                 rendered = _render_protected_target(entry, surface, s_kind) if hard_mask else ""
                 candidate_hits.append(
@@ -1730,11 +1718,10 @@ def resolve_chunk_glossary(
                     )
                 )
 
-        if hit_found:
-            # Keep highest-priority entry per `src`
-            prev = matched_manual_map.get(entry.src)
-            if prev is None or prio > _glossary_priority(prev.source):
-                matched_manual_map[entry.src] = entry
+        # The non-empty match lists above guarantee this entry was found.
+        prev = matched_manual_map.get(entry.src)
+        if prev is None or prio > _glossary_priority(prev.source):
+            matched_manual_map[entry.src] = entry
 
     # Pre-arbitrate manual/work intervals to check uncovered auto intervals accurately
     manual_selected = resolve_overlapping_occurrences(candidate_hits)

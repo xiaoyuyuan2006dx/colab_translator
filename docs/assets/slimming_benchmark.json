@@ -1,0 +1,238 @@
+{
+  "date": "2026-12-05",
+  "baseline": "d24dddf plus pre-existing uncommitted workspace changes at task start",
+  "scope": "Mechanical slimming only; local CPU measurements, no online APIs or GGUF/T4 inference",
+  "verification": {
+    "offline_tests": 62,
+    "original_tests_preserved": 55,
+    "new_contract_tests": 7,
+    "warnings_as_errors": true,
+    "public_api_signatures": 151,
+    "plan_mask_restore_scanner_cases": 852,
+    "css_js_literals_identical": true,
+    "public_apis_identical": true,
+    "rule_function_asts_identical": true,
+    "unknown_stutter_rule_data_identical": true,
+    "inference_requests_and_results_identical": true,
+    "scanner_returns_identical": true,
+    "protected_modules_and_notebooks_identical": true,
+    "read_only_cross_audits": 2,
+    "diff_check": "passed"
+  },
+  "asset_sha256": {
+    "UI_CUSTOM_CSS": "fbbf1a614847a11a7d4149472642b76e5d945d4fe5f72c96eb1aa9188e4b91ae",
+    "_BROWSER_BLOB_DOWNLOAD_JS": "dc888cb55e7a42e4621c53c414628c5ddcdfe77cf96753cdeb5127ffe9f7ab87",
+    "_INIT_THEME_JS": "f0fcdb24a6d8cdf05e3666b3cc8c01c9420644ee7514722f548b15620f3bdbab",
+    "_TOGGLE_THEME_JS": "0b3f2c5ac3895bea55fbe9be7fd09dcbff6dbbec2e2cb6f3a74ea6d3f51a1e9c"
+  },
+  "public_api_signature_sha256": "f5e42df0dec34bc78d84bf7258d6655d189e94f06e3aa954b010ef71aaa022ec",
+  "behavior_hashes": {
+    "plan_digest": "80af90b9e4a1e8b602d70aac677a04c6254e325e86e0db1ed1cd817311cf291d",
+    "inference_digest": "58d2a9db8e844a731056f1afd1461f94a85b47715adb33b8f809f8f11be38fd4",
+    "scanner_digest": "2aa0659293a5960f4d7e22afe2f9f64e5281b7bf3571d33efc252a7a83f56242"
+  },
+  "protected_file_sha256": {
+    "acgn_colab_demo.ipynb": "bb9b80b5a86077eafdf701c8a635b07478aa53303a0739657cca785248d60b24",
+    "acgn_colab_pro.ipynb": "76789f623b7740147a0fb7fd45dd9ef13e54598705db305c2fc40c67e4fa00d4",
+    "colab_benchmark.ipynb": "8b9684cedae43752c57b5f3ea7217d0b51eb8933bd25979abc5ef9d7a9fed11d",
+    "core/book_io.py": "e084d88651a4732b0bc0ff915f282f9d580ff510bcdbbf19d8dcf30004c6f5f5",
+    "core/book_pipeline.py": "31334a31007d3cfddefcc6482f7bca5bbfbe5f25ac41cc21db895e5a3fb1b0df",
+    "core/config.py": "20dd7fc3ce1ef1f5c6c690f194c18a5be18b3dd28844fa41891d86f4bbe7523f",
+    "core/prompts.py": "2df1584f4102e97965780c6ac7825340967060698f05ed30382530b1d4c1d08e",
+    "core/qc.py": "a91c0c8e5c6053e7defdf501287d3e59808b705240115cbc7a0fa95ac973ed85",
+    "storage/glossary_store.py": "b990b995038d583dcaa4749d6f33634c0bb5480472c8f23392e982087bc210fc",
+    "storage/history_store.py": "e633219f92274dfbe4c5751171b42987d95b4ca8254ce4b0ffa11c726b0afbe0"
+  },
+  "line_counts": {
+    "ui/app.py": {
+      "before": 3847,
+      "after": 2641
+    },
+    "core/chunker.py": {
+      "before": 2582,
+      "after": 2569
+    },
+    "clients/inference.py": {
+      "before": 1010,
+      "after": 993
+    },
+    "health/monitor.py": {
+      "before": 1220,
+      "after": 1200
+    }
+  },
+  "ui_assets_lines": 1198,
+  "net_production_lines_removed": 58,
+  "before": {
+    "python": "3.14.5",
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "repeats": 50,
+    "timing_scope": "CPU resolve_chunk_glossary + mask_plan_occurrences; excludes import and GPU inference",
+    "document": {
+      "chars": 5568,
+      "chunks": 13,
+      "first_scan_ms": 1.2533,
+      "scan": {
+        "p50_ms": 0.6203,
+        "p95_ms": 0.7065
+      },
+      "preprocess": {
+        "p50_ms": 0.1598,
+        "p95_ms": 0.1925
+      },
+      "round_trip": "passed"
+    },
+    "stress": {
+      "repeated_name_25": {
+        "chars": 225,
+        "terms": 0,
+        "p50_ms": 0.214,
+        "p95_ms": 0.2507
+      },
+      "repeated_name_50": {
+        "chars": 450,
+        "terms": 0,
+        "p50_ms": 0.4182,
+        "p95_ms": 0.4652
+      },
+      "repeated_name_100": {
+        "chars": 900,
+        "terms": 0,
+        "p50_ms": 0.8376,
+        "p95_ms": 1.0942
+      },
+      "repeated_name_200": {
+        "chars": 1800,
+        "terms": 0,
+        "p50_ms": 1.6381,
+        "p95_ms": 2.0184
+      },
+      "glossary_100": {
+        "chars": 400,
+        "terms": 100,
+        "p50_ms": 0.3937,
+        "p95_ms": 0.9572
+      },
+      "glossary_1000": {
+        "chars": 400,
+        "terms": 1000,
+        "p50_ms": 1.1069,
+        "p95_ms": 2.3848
+      },
+      "glossary_5000": {
+        "chars": 400,
+        "terms": 5000,
+        "p50_ms": 4.7299,
+        "p95_ms": 11.0931
+      },
+      "long_paragraph": {
+        "chars": 22000,
+        "terms": 0,
+        "p50_ms": 2.3409,
+        "p95_ms": 3.5128
+      }
+    }
+  },
+  "after": {
+    "python": "3.14.5",
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "repeats": 50,
+    "timing_scope": "CPU resolve_chunk_glossary + mask_plan_occurrences; excludes import and GPU inference",
+    "document": {
+      "chars": 5568,
+      "chunks": 13,
+      "first_scan_ms": 1.6001,
+      "scan": {
+        "p50_ms": 0.6134,
+        "p95_ms": 0.6536
+      },
+      "preprocess": {
+        "p50_ms": 0.1551,
+        "p95_ms": 0.1847
+      },
+      "round_trip": "passed"
+    },
+    "stress": {
+      "repeated_name_25": {
+        "chars": 225,
+        "terms": 0,
+        "p50_ms": 0.2057,
+        "p95_ms": 0.2205
+      },
+      "repeated_name_50": {
+        "chars": 450,
+        "terms": 0,
+        "p50_ms": 0.4098,
+        "p95_ms": 0.4759
+      },
+      "repeated_name_100": {
+        "chars": 900,
+        "terms": 0,
+        "p50_ms": 0.8261,
+        "p95_ms": 0.929
+      },
+      "repeated_name_200": {
+        "chars": 1800,
+        "terms": 0,
+        "p50_ms": 1.5905,
+        "p95_ms": 1.6606
+      },
+      "glossary_100": {
+        "chars": 400,
+        "terms": 100,
+        "p50_ms": 0.374,
+        "p95_ms": 0.3971
+      },
+      "glossary_1000": {
+        "chars": 400,
+        "terms": 1000,
+        "p50_ms": 1.0513,
+        "p95_ms": 1.0785
+      },
+      "glossary_5000": {
+        "chars": 400,
+        "terms": 5000,
+        "p50_ms": 4.1075,
+        "p95_ms": 4.1862
+      },
+      "long_paragraph": {
+        "chars": 22000,
+        "terms": 0,
+        "p50_ms": 2.2692,
+        "p95_ms": 2.3127
+      }
+    }
+  },
+  "fresh_process_scan": {
+    "before": {
+      "samples_ms": [
+        1.2544169985631015,
+        1.2134580028941855,
+        1.1901249999937136,
+        1.1894169983861502,
+        1.2443750019883737,
+        1.1970000014116522,
+        1.1726659977284726,
+        1.1815420002676547,
+        1.180916999146575
+      ],
+      "median_ms": 1.1901249999937136,
+      "max_ms": 1.2544169985631015
+    },
+    "after": {
+      "samples_ms": [
+        1.2102500004402827,
+        1.247915999556426,
+        1.180000002932502,
+        1.1640830016403925,
+        1.1881250029546209,
+        1.1624170001596212,
+        1.2136250006733462,
+        1.1727909986802842,
+        1.1927919986192137
+      ],
+      "median_ms": 1.1881250029546209,
+      "max_ms": 1.247915999556426
+    }
+  }
+}

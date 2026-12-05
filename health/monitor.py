@@ -1,4 +1,4 @@
-"""Cold-start CUDA binary/model bootstrapper, GPU layer verifier, and 2h idle unassign watchdog."""
+"""Cold-start CUDA/model bootstrapper, GPU layer verifier, and fixed-runtime unassign watchdog."""
 
 from __future__ import annotations
 
@@ -23,7 +23,6 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from clients.inference import BaseInferenceClient, LlamaServerClient, MockInferenceClient
 from core.config import (
-    APP_EVENT_LOG_PATH,
     BIN_CACHE_DIR,
     LLAMA_PID_FILE,
     LLAMA_RAW_LOG_PATH,
@@ -204,7 +203,7 @@ def detect_cuda_versions() -> Tuple[Optional[Tuple[int, int]], Optional[Tuple[in
 
 
 class RuntimeHealthMonitor:
-    """Monitors llama-server liveness, `/metrics` real inference activity, and 2h idle GPU release.
+    """Monitors llama-server liveness, inference metrics, and fixed-runtime GPU release.
 
     Supports both real Colab `llama-server` subprocess mode and offline `Mock` mode (`server_proc=None`).
     """
@@ -230,7 +229,6 @@ class RuntimeHealthMonitor:
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
         self._started_mono = time.monotonic()
-        self._last_active_mono = self._started_mono
         self._last_predicted_tokens = 0
         self._active_slots = 0
         self._deferred_reqs = 0
@@ -250,15 +248,11 @@ class RuntimeHealthMonitor:
         return self.server_proc is None or getattr(self.infer_client, "is_mock", False)
 
     def scrape_metrics_once(self, timeout_sec: float = 0.8) -> Tuple[int, int, int, bool]:
-        """Poll `/metrics` once without resetting idle timer unless real token generation occurs."""
+        """Poll `/metrics` once; inference activity never resets the fixed-runtime deadline."""
         if self.is_mock_mode:
             pred_total = int(getattr(self.infer_client, "total_predicted_tokens", 0))
             proc_cnt = int(self.infer_client.active_requests)
             with self._lock:
-                if proc_cnt > 0 or pred_total > self._last_predicted_tokens:
-                    self._last_active_mono = time.monotonic()
-                if self.infer_client.last_inference_mono > self._last_active_mono:
-                    self._last_active_mono = self.infer_client.last_inference_mono
                 self._last_predicted_tokens = max(self._last_predicted_tokens, pred_total)
                 self._active_slots = proc_cnt
                 self._deferred_reqs = 0
@@ -284,16 +278,6 @@ class RuntimeHealthMonitor:
                 )
 
         with self._lock:
-            has_real_activity = (
-                proc_cnt > 0
-                or defer_cnt > 0
-                or pred_total > self._last_predicted_tokens
-                or self.infer_client.active_requests > 0
-            )
-            if has_real_activity:
-                self._last_active_mono = time.monotonic()
-            if self.infer_client.last_inference_mono > self._last_active_mono:
-                self._last_active_mono = self.infer_client.last_inference_mono
             self._last_predicted_tokens = max(self._last_predicted_tokens, pred_total)
             self._active_slots = proc_cnt
             self._deferred_reqs = defer_cnt
@@ -336,10 +320,6 @@ class RuntimeHealthMonitor:
         proc_alive = self.server_proc.poll() is None
         client_active = int(self.infer_client.active_requests)
         with self._lock:
-            if client_active > 0:
-                self._last_active_mono = time.monotonic()
-            if self.infer_client.last_inference_mono > self._last_active_mono:
-                self._last_active_mono = self.infer_client.last_inference_mono
             active_slots = max(self._active_slots, client_active) if proc_alive else 0
             return (
                 self._last_predicted_tokens,

@@ -65,10 +65,19 @@ python3 -m unittest discover -s tests -v
 # 纯 CPU 人名保护基准（含密集称呼、大术语表和长段压力样例）
 python3 scripts/benchmark_name_protection.py --repeats 20
 
+# 会话工作流基准（离线心跳表格与连续手动编辑）
+python3 scripts/benchmark_session_workflow.py --rows 1000 --events 50 --edits 40 --repeats 5
+
 # 启动本地 Mock 模式预览完整五标签页 UI
 uv run --offline --with "gradio>=4.44,<6" python -m ui.app --mock --port 7860
 ```
 
 人名保护 Review 修复的本机前后对比见 [`docs/assets/name_protection_review_benchmark.json`](./docs/assets/name_protection_review_benchmark.json)；该基准不包含 GPU 模型推理。
+
+合流前机械精简的等价检查与前后 CPU 基准见 [`docs/assets/slimming_benchmark.json`](./docs/assets/slimming_benchmark.json)。CSS/JS 已原样移至 `ui/assets.py`，原 `ui.app` 常量入口保持兼容。
+
+会话表格/登记缓存及阶段计时的验证见 [`docs/assets/session_workflow_benchmark.json`](./docs/assets/session_workflow_benchmark.json)。缓存只存在于当前 Controller 的当前会话内存中；新请求、清空和历史回载会重建缓存，原文、作品、完整术语条目或策略变化会使登记缓存失效。表格检查全部显示字段并返回副本，原地编辑同样触发刷新。
+
+`TIMING` 日志只包含固定阶段的毫秒耗时和数值计数：预处理、登记扫描、并发信号量排队、完整推理请求、QC、重试、后处理、服务端 UI/表格、持久化和导出。`retry_ms` 包含第二次推理及 QC，`ui_ms` 包含表格处理，两者与细分阶段有重叠，不能简单相加；`inference_ms` 不是纯 GPU 计算耗时。心跳的 UI/表格耗时在结束时汇总，避免逐心跳增加日志负担；缓存键、原文、译文、术语及文件名不写入这些日志。已有 `elapsed_sec` 口径保持不变。
 
 更多详细参数说明、五标签页操作与原理，请阅读 👉 **[详细使用文档 (`docs/USAGE.md`)](./docs/USAGE.md)**。

@@ -23,6 +23,7 @@ from core.book_io import (
 from core.chunker import GlossaryEntry
 from core.config import DEFAULT_NAMING_POLICY, NamingPolicy, parse_naming_policy
 from core.logger import StructuredLogger
+from core.timing import log_stage_timings
 from core.qc import ChunkTranslationResult
 from storage.history_store import TranslationHistoryStore
 
@@ -325,6 +326,7 @@ class BookTranslationRunner:
                 )
 
                 elapsed_so_far = time.monotonic() - self._start_mono
+                persistence_started = time.perf_counter()
                 self.history_store.save_book_chapter_progress(
                     task_id=task_id,
                     chapter_index=chap.chapter_index,
@@ -334,6 +336,8 @@ class BookTranslationRunner:
                     status="running",
                     incognito=incognito,
                 )
+                log_stage_timings(self.logger, {"persistence": time.perf_counter() - persistence_started},
+                                  chunks=len(clean_chunks))
 
                 with self._lock:
                     self._translated_by_idx[chap.chapter_index] = payload
@@ -419,6 +423,12 @@ class BookTranslationRunner:
 
     def export_bytes(self, fmt: str) -> Tuple[str, str, bytes]:
         """Build exported book payload purely in memory: `(filename, mime_type, raw_bytes)`."""
+        export_started = time.perf_counter()
+
+        def _result(filename: str, mime: str, payload: bytes) -> Tuple[str, str, bytes]:
+            log_stage_timings(self.logger, {"export": time.perf_counter() - export_started}, bytes=len(payload))
+            return filename, mime, payload
+
         with self._lock:
             book = self._book
             completed = self.get_completed_chapters()
@@ -433,7 +443,7 @@ class BookTranslationRunner:
 
         if fmt == "zh_txt":
             content = export_txt_content(book, completed, bilingual=False)
-            return (
+            return _result(
                 f"{safe_stem}_{model_tag}_CN.txt",
                 "text/plain; charset=utf-8",
                 content.encode("utf-8"),
@@ -441,7 +451,7 @@ class BookTranslationRunner:
 
         if fmt == "bi_txt":
             content = export_txt_content(book, completed, bilingual=True)
-            return (
+            return _result(
                 f"{safe_stem}_{model_tag}_CNJP.txt",
                 "text/plain; charset=utf-8",
                 content.encode("utf-8"),
@@ -449,11 +459,11 @@ class BookTranslationRunner:
 
         if fmt == "zh_epub":
             payload = export_epub_bytes(book, completed, bilingual=False)
-            return f"{safe_stem}_{model_tag}_CN.epub", "application/epub+zip", payload
+            return _result(f"{safe_stem}_{model_tag}_CN.epub", "application/epub+zip", payload)
 
         if fmt == "bi_epub":
             payload = export_epub_bytes(book, completed, bilingual=True)
-            return f"{safe_stem}_{model_tag}_CNJP.epub", "application/epub+zip", payload
+            return _result(f"{safe_stem}_{model_tag}_CNJP.epub", "application/epub+zip", payload)
 
         raise ValueError(f"不支持的导出格式: {fmt}")
 
@@ -466,9 +476,11 @@ class BookTranslationRunner:
                 "当前处于无痕模式，禁止写入云盘/本地持久化目录；请改用「浏览器直链下载」"
             )
         filename, _, payload = self.export_bytes(fmt)
+        persistence_started = time.perf_counter()
         self.export_dir.mkdir(parents=True, exist_ok=True)
         out_path = self.export_dir / filename
         out_path.write_bytes(payload)
+        log_stage_timings(self.logger, {"persistence": time.perf_counter() - persistence_started}, bytes=len(payload))
         return out_path
 
     def export_file(self, fmt: str, incognito: Optional[bool] = None) -> Path:

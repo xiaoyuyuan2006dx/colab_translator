@@ -3,7 +3,7 @@
 专为阅读日文轻小说、Pixiv 与百合同人打造的 **零本地算力、无审查、私密部署** 日译中翻译工作台。基于 **Google Colab T4 GPU** 与预编译 CUDA `llama-server`，**只需下载单个 Notebook 上传到 Colab 即可开箱使用**。
 
 > 📖 完整参数详解、五标签页操作细则、术语表/占位符机制与本地调试指南，请参阅 **[详细使用文档 (`docs/USAGE.md`)](./docs/USAGE.md)**。
-> 🚀 Colab Tesla T4 三档实测榜单（`17.3s`–`51.9s` / 全线 `0%` 重试）与市面主流方案对比，请参阅 **[实测基准与竞品横评 (`docs/BENCHMARK_AND_COMPARISON.md`)](./docs/BENCHMARK_AND_COMPARISON.md)**。
+> 🚀 Colab Tesla T4 三档实测榜单（`19.9s`–`71.9s` / 零结巴翻译错误）与市面主流方案对比，请参阅 **[实测基准与竞品横评 (`docs/BENCHMARK_AND_COMPARISON.md`)](./docs/BENCHMARK_AND_COMPARISON.md)**。
 
 ![Tesla T4 翻译吞吐与提速实测](./docs/assets/benchmark_throughput.png)
 

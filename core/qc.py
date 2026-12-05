@@ -62,11 +62,39 @@ def sanitize_model_output(raw_output: str) -> str:
     return text.strip()
 
 
-def mask_protected_spans(text: str, protected_spans: Sequence[str]) -> str:
-    """Replace protected glossary targets / locked JP names & honorifics with space on a text copy."""
-    if not text or not protected_spans:
+def mask_protected_spans(
+    text: str,
+    protected_spans: Sequence[str],
+    protected_intervals: Sequence[Tuple[int, int]] = (),
+) -> str:
+    """Replace exact protected intervals and protected glossary targets with spaces on a text copy."""
+    if not text or (not protected_spans and not protected_intervals):
         return text or ""
     masked = text
+    if protected_intervals:
+        n = len(masked)
+        valid = sorted(
+            (
+                (max(0, min(n, s)), max(0, min(n, e)))
+                for s, e in protected_intervals
+                if s < e
+            ),
+            key=lambda iv: iv[0],
+        )
+        merged: List[Tuple[int, int]] = []
+        for s, e in valid:
+            if merged and s <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+            else:
+                merged.append((s, e))
+        parts: List[str] = []
+        cursor = 0
+        for s, e in merged:
+            parts.append(masked[cursor:s])
+            parts.append(" ")
+            cursor = e
+        parts.append(masked[cursor:])
+        masked = "".join(parts)
     # Sort longest-first and replace with a space so adjacent characters never fuse across stripped spans
     for span in sorted({s for s in protected_spans if s}, key=lambda s: (-len(s), s)):
         if span in masked:
@@ -78,6 +106,7 @@ def evaluate_qc_flags(
     jp_text: str,
     zh_text: str,
     protected_spans: Sequence[str] = (),
+    protected_intervals: Sequence[Tuple[int, int]] = (),
 ) -> List[str]:
     """Run 5 quality checks (empty/refusal, repetition loop, length ratio, masked kana leak)."""
     flags: List[str] = []
@@ -115,7 +144,11 @@ def evaluate_qc_flags(
 
     # Whitelist-masked kana leak check (>6% on remaining non-protected text)
     if zh_non_ws >= 12:
-        masked_zh = mask_protected_spans(zh_text, protected_spans)
+        masked_zh = mask_protected_spans(
+            zh_text,
+            protected_spans,
+            protected_intervals=protected_intervals,
+        )
         rem_non_ws = len(NON_WS_REGEX.findall(masked_zh))
         if rem_non_ws > 0:
             kana_count = len(KANA_REGEX.findall(masked_zh))
@@ -130,6 +163,7 @@ def postprocess_chunk_text(
     normalize_quotes: bool = True,
     yuri_pronoun_alert: bool = True,
     protected_spans: Sequence[str] = (),
+    protected_intervals: Sequence[Tuple[int, int]] = (),
 ) -> Tuple[str, bool]:
     """Optional quote normalization + Yuri `他` read-only alert (never converts Kanji or mutates text)."""
     processed = zh_text or ""
@@ -145,7 +179,11 @@ def postprocess_chunk_text(
 
     male_detected = False
     if yuri_pronoun_alert and "他" in processed:
-        scrubbed = mask_protected_spans(processed, protected_spans)
+        scrubbed = mask_protected_spans(
+            processed,
+            protected_spans,
+            protected_intervals=protected_intervals,
+        )
         scrubbed = SAFE_TA_COMPOUNDS_REGEX.sub("", scrubbed)
         if "他" in scrubbed:
             male_detected = True

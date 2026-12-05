@@ -22,8 +22,11 @@ from clients.inference import BaseInferenceClient
 from core.book_io import ParsedBook, parse_book_file
 from core.book_pipeline import BookTranslationRunner
 from core.chunker import (
+    build_document_name_registry,
     extract_candidate_glossary_entries,
     format_glossary_entries,
+    format_glossary_note,
+    locate_rendered_intervals,
     merge_glossaries,
     parse_glossary,
     resolve_chunk_glossary,
@@ -1357,7 +1360,7 @@ class WorkbenchController:
 
     def get_work_entries_rows(self, work_id: str) -> List[List[str]]:
         profile = self.glossary_store.get_work(work_id) or self.glossary_store.ensure_default_work()
-        return [[e.src, e.dst, e.note] for e in profile.entries]
+        return [[e.src, e.dst, format_glossary_note(e)] for e in profile.entries]
 
     @staticmethod
     def build_bilingual_table_rows(chunks: Sequence[ChunkTranslationResult]) -> List[List[str]]:
@@ -1660,6 +1663,15 @@ class WorkbenchController:
             base_glossary = merge_glossaries(session_extra_entries, work_profile.entries)
 
         policy = parse_naming_policy(naming_policy_choice or sess.naming_policy)
+        session_full_jp = "\n".join(c.src_text for c in sess.chunks if c.src_text)
+        retune_registry = build_document_name_registry(
+            session_full_jp,
+            manual_entries=merge_glossaries(
+                parse_glossary(single_extra_glossary or "", source="manual"),
+                base_glossary,
+            ),
+            naming_policy=policy,
+        )
         updated = await self.infer_client.retranslate_single_chunk(
             chunk_index=idx,
             jp_text=target_chunk.src_text,
@@ -1674,6 +1686,7 @@ class WorkbenchController:
             normalize_quotes=bool(normalize_quotes),
             yuri_pronoun_alert=bool(yuri_pronoun_alert),
             allow_retry=False,
+            registry=retune_registry,
         )
 
         with self._lock:
@@ -1737,15 +1750,29 @@ class WorkbenchController:
             )
 
         policy = parse_naming_policy(naming_policy_choice or sess.naming_policy)
-        plan = resolve_chunk_glossary(orig.src_text, base_glossary, naming_policy=policy)
+        session_full_jp = "\n".join(c.src_text for c in sess.chunks if c.src_text)
+        doc_registry = build_document_name_registry(
+            session_full_jp,
+            manual_entries=base_glossary,
+            naming_policy=policy,
+        )
+        plan = resolve_chunk_glossary(
+            orig.src_text,
+            base_glossary,
+            naming_policy=policy,
+            registry=doc_registry,
+        )
+        edited_intervals = locate_rendered_intervals(edited_zh_text, plan)
         processed_zh, male_flag = postprocess_chunk_text(
             edited_zh_text,
             normalize_quotes=bool(normalize_quotes),
             yuri_pronoun_alert=bool(yuri_pronoun_alert),
-            protected_spans=plan.protected_spans,
+            protected_spans=plan.soft_protected_spans,
+            protected_intervals=edited_intervals,
         )
         qc_flags = evaluate_qc_flags(
-            orig.src_text, processed_zh, protected_spans=plan.protected_spans
+            orig.src_text, processed_zh, protected_spans=plan.soft_protected_spans,
+            protected_intervals=edited_intervals,
         )
         if male_flag:
             qc_flags.append("male_pronoun_detected")

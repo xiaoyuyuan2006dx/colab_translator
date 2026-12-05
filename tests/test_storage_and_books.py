@@ -17,10 +17,11 @@ from core.book_io import (
     parse_txt_book,
 )
 from core.book_pipeline import BookTranslationRunner
+from core.chunker import mask_plan_occurrences, resolve_chunk_glossary
 from core.config import MODEL_REGISTRY, NamingPolicy
 from core.logger import StructuredLogger
 from core.qc import ChunkTranslationResult
-from storage.glossary_store import WorkGlossaryStore
+from storage.glossary_store import WorkGlossaryStore, WorkProfile
 from storage.history_store import TranslationHistoryStore
 from storage.paths import resolve_storage_root
 
@@ -105,6 +106,41 @@ class TestStorageAndBookPipeline(unittest.IsolatedAsyncioTestCase):
             drive_root, desc_drive = resolve_storage_root(drive_mount_root=fake_drive)
             self.assertEqual(drive_root, fake_drive / "ACGN_Translator")
             self.assertIn("Google Drive", desc_drive)
+
+    def test_work_metadata_survives_import_upsert_rows_and_legacy_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = WorkGlossaryStore(tmp)
+            raw = "美鈴先輩=美铃学姐=kind:general\n美鈴=美鈴=reading:みすず"
+            store.import_glossary_text("default", raw)
+            for stage in ("import", "upsert", "rows"):
+                if stage == "upsert":
+                    store.upsert_entry("default", "美鈴先輩", "美铃学姐", "kind:general")
+                    store.upsert_entry("default", "美鈴", "美鈴", "reading:みすず")
+                elif stage == "rows":
+                    store.replace_entries_from_rows("default", [["美鈴先輩", "美铃学姐", "kind:general"], ["美鈴", "美鈴", "reading:みすず"]])
+                with self.subTest(stage=stage):
+                    profile = WorkGlossaryStore(tmp).get_work("default")
+                    entries = {e.src: e for e in profile.entries}
+                    self.assertEqual(entries["美鈴先輩"].kind, "general")
+                    self.assertEqual(entries["美鈴"].reading, "みすず")
+                    self.assertTrue(all(e.source == "work" for e in entries.values()))
+                    plan = resolve_chunk_glossary("美鈴先輩が来た。", profile.entries)
+                    self.assertEqual(mask_plan_occurrences("美鈴先輩が来た。", plan).masked_text, "美鈴先輩が来た。")
+                    store.upsert_entry("default", "美鈴先輩", "美铃学姐", "kind:general")
+            store.import_glossary_text("default", "美鈴先輩=美铃学姐=kind:person reading:みすず")
+            entries = store.get_work("default").entries
+            text = "「みす、美鈴先輩！」"
+            masked = mask_plan_occurrences(text, resolve_chunk_glossary(text, entries))
+            self.assertEqual(masked.placeholder_pairs, [("N01", "美、美铃学姐")])
+            profile, _, _ = store.add_jp_name_locks("default", "姫崎")
+            self.assertEqual(next(e for e in profile.entries if e.src == "姫崎").source, "work")
+        # New explicit fields persist even when not embedded in notes; legacy notes remain readable.
+        raw_profile = {"entries": [{"src": "美鈴", "dst": "美鈴", "note": "reading:みすず"},
+                                   {"src": "ことね", "dst": "琴音", "kind": "person", "reading": "ことね"}]}
+        first = WorkProfile.from_dict(raw_profile)
+        second = WorkProfile.from_dict(first.to_dict())
+        self.assertEqual(first.entries, second.entries)
+        self.assertEqual(next(e for e in second.entries if e.src == "ことね").kind, "person")
 
     def test_work_glossary_crud_and_name_locks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

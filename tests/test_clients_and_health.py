@@ -410,6 +410,81 @@ class TestInferenceClientsAndHealth(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(t_err.is_alive())
             self.assertIn("后台预热请求异常 (TimeoutError: timed out", logger_err.dump_text())
 
+    async def test_empty_first_output_never_beats_a_nonempty_retry(self) -> None:
+        calls = []
+        def responder(messages, temperature, frequency_penalty):
+            calls.append(1)
+            return "" if len(calls) == 1 else "小此今天笑着向大家挥了挥手，然后走进教室。"
+        client = MockInferenceClient(tier=MODEL_REGISTRY["sakura-7b"], logger=StructuredLogger(echo_stdout=False),
+                                     simulated_latency_sec=0, custom_responder=responder)
+        client.is_mock = False  # Exercise strict production restoration without a network client.
+        result = await client.translate_single_chunk(None, TextChunk(0, "ことちゃんは笑顔でみんなに手を振り、教室に入った。", "", ""), [], allow_retry=True)
+        self.assertTrue(result.retried)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(result.text)
+        self.assertIn("placeholder_missing", result.flags)
+
+    async def test_production_restore_reserves_literal_identifiers_without_false_retry(self) -> None:
+        calls = []
+        def responder(messages, temperature, frequency_penalty):
+            calls.append(1)
+            return "N02笑了，整理编号是Ｎ０１，另外一个编号是N99。"
+        client = MockInferenceClient(tier=MODEL_REGISTRY["sakura-7b"], logger=StructuredLogger(echo_stdout=False),
+                                     simulated_latency_sec=0, custom_responder=responder)
+        client.is_mock = False
+        result = await client.translate_single_chunk(None, TextChunk(0, "ことちゃんの整理番号はＮ０１です。他の番号はN99です。", "", ""), [], allow_retry=True)
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(result.retried)
+        self.assertIn("ことちゃん笑了", result.text)
+        self.assertIn("Ｎ０１", result.text)
+        self.assertNotIn("placeholder_count_mismatch", result.flags)
+
+    async def test_refusal_does_not_beat_a_usable_retry_with_a_missing_name(self) -> None:
+        calls = []
+        def responder(messages, temperature, frequency_penalty):
+            calls.append(1)
+            return "抱歉，我无法翻译N01。" if len(calls) == 1 else "小此今天笑着向大家挥了挥手，然后走进教室。"
+        client = MockInferenceClient(tier=MODEL_REGISTRY["sakura-7b"], logger=StructuredLogger(echo_stdout=False),
+                                     simulated_latency_sec=0, custom_responder=responder)
+        client.is_mock = False
+        result = await client.translate_single_chunk(None, TextChunk(0, "ことちゃんは笑顔でみんなに手を振り、教室に入った。", "", ""), [], allow_retry=True)
+        self.assertNotIn("refusal_suspected", result.flags)
+        self.assertIn("placeholder_missing", result.flags)
+        self.assertNotIn("抱歉", result.text)
+
+    async def test_retry_prefers_placeholder_integrity_over_fewer_heuristic_flags(self) -> None:
+        logger = StructuredLogger(echo_stdout=False)
+        spec = MODEL_REGISTRY["sakura-7b"]
+        calls = {"n": 0}
+
+        def _responder(messages, temperature, frequency_penalty):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                # Attempt 1 keeps N01 intact, but triggers abnormal_length_ratio + kana_leak (2 flags, 0 placeholder errors)
+                return "N01、あいうえおかきくけこ。"
+            # Attempt 2 has normal length & no kana leak, but DROPS N01 (1 flag, 1 placeholder_missing)
+            return "小此笑着挥了挥手，今天天气真好，大家一起在教室里开心地聊天。"
+
+        client = MockInferenceClient(
+            tier=spec,
+            logger=logger,
+            simulated_latency_sec=0.0,
+            custom_responder=_responder,
+        )
+        jp_text = "ことちゃんは笑顔で手を振りながら、みんなと一緒に教室で楽しく話していた。今日は本当にいい天気だね。"
+        chunk = TextChunk(index=0, text=jp_text, trailing_sep="", prev_jp_context="")
+        res = await client.translate_single_chunk(
+            session=None,
+            chunk=chunk,
+            glossary=[],
+            naming_policy=NamingPolicy.KEEP_JP_NAMES_AND_HONORIFICS,
+            allow_retry=True,
+        )
+        self.assertTrue(res.retried)
+        # MUST keep Attempt 1 (which preserved ことちゃん) instead of Attempt 2 (which dropped N01)
+        self.assertIn("ことちゃん", res.text)
+        self.assertNotIn("placeholder_missing", res.flags)
+
 
 if __name__ == "__main__":
     unittest.main()

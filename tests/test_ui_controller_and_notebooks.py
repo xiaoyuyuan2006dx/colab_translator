@@ -21,6 +21,26 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestWorkbenchControllerAndNotebooks(unittest.IsolatedAsyncioTestCase):
+    async def test_manual_edit_relocates_protected_calls_and_limits_qc_exemptions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            logger, client, monitor, _, _ = bootstrap_runtime(model_tier="sakura-7b", backend_mode="mock")
+            logger._echo_stdout = False
+            ctrl = create_workbench_controller(infer_client=client, health_monitor=monitor, logger=logger,
+                                               storage_root=tmp, default_chunk_chars=200)
+            async for _ in ctrl.stream_quick_translate(
+                jp_text="ことちゃんが笑った。「こと！」", work_id="default",
+                naming_policy_choice="keep_jp_names_and_honorifics", extra_glossary_text="",
+                mode_choice="parallel", normalize_quotes=True, yuri_pronoun_alert=True, incognito=True,
+            ):
+                pass
+            ctrl.save_manual_chunk_edit("#1", "“こと！”这是手动编辑后的中文正文，ことことこと。",
+                                        "keep_jp_names_and_honorifics", True, True, True)
+            self.assertIn("kana_leak", ctrl.quick_session.chunks[0].flags)
+            ctrl.save_manual_chunk_edit("#1", "先补一句中文。“こと！”其余都是中文内容。",
+                                        "keep_jp_names_and_honorifics", True, True, True)
+            self.assertNotIn("kana_leak", ctrl.quick_session.chunks[0].flags)
+            self.assertEqual(ctrl.history_store.list_tasks(), [])
+
     async def test_controller_quick_stream_retune_manual_edit_and_history_reload(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             logger, client, monitor, _, _ = bootstrap_runtime(

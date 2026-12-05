@@ -13,15 +13,16 @@ import time
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Sequence, Tuple
 
 from core.chunker import (
+    DocumentNameRegistry,
     GlossaryEntry,
     TextChunk,
-    apply_identity_placeholders,
-    discover_document_name_locks,
+    build_document_name_registry,
     extract_tail_context,
+    mask_plan_occurrences,
     merge_glossaries,
     parse_glossary,
     resolve_chunk_glossary,
-    restore_identity_placeholders,
+    restore_placeholders_detailed,
     split_japanese_text,
 )
 from core.config import (
@@ -114,18 +115,33 @@ class BaseInferenceClient(abc.ABC):
         top_p: Optional[float] = None,
         frequency_penalty: Optional[float] = None,
         allow_retry: bool = True,
+        registry: Optional[DocumentNameRegistry] = None,
     ) -> ChunkTranslationResult:
         policy = parse_naming_policy(naming_policy)
-        plan = resolve_chunk_glossary(chunk.text, glossary, naming_policy=policy)
-        masked_chunk_text, prompt_glossary, placeholder_pairs = apply_identity_placeholders(
-            chunk.text, plan.effective_entries
+        plan = resolve_chunk_glossary(
+            chunk.text, glossary, naming_policy=policy, registry=registry
         )
-        effective_protected_spans = list(plan.protected_spans)
-        for _, orig_span in placeholder_pairs:
-            if orig_span and orig_span not in effective_protected_spans:
-                effective_protected_spans.append(orig_span)
+        mask_res = mask_plan_occurrences(chunk.text, plan)
+        masked_chunk_text = mask_res.masked_text
+        prompt_glossary = mask_res.prompt_glossary
+        placeholder_pairs = mask_res.placeholder_pairs
+        expected_counts = mask_res.expected_counts
+        literal_tokens = mask_res.literal_tokens
+        soft_spans = plan.soft_protected_spans
         max_tokens = compute_chunk_max_tokens(chunk.text)
         t_chunk_start = time.perf_counter()
+
+        def _placeholder_integrity_penalty(flags: Sequence[str]) -> int:
+            pen = 0
+            if "placeholder_missing" in flags:
+                pen += 2
+            if "placeholder_count_mismatch" in flags:
+                pen += 1
+            return pen
+
+        def _output_rank(text: str, flags: Sequence[str]) -> Tuple[int, int, int]:
+            availability = 2 if not text.strip() else int("refusal_suspected" in flags)
+            return availability, _placeholder_integrity_penalty(flags), len(flags)
 
         temp_1 = self.decode_cfg.temperature if temperature is None else float(temperature)
         top_p_1 = self.decode_cfg.top_p if top_p is None else float(top_p)
@@ -153,14 +169,24 @@ class BaseInferenceClient(abc.ABC):
         )
         if prev_zh_context and len(prev_zh_context) >= 12 and raw_out_1.startswith(prev_zh_context):
             raw_out_1 = raw_out_1[len(prev_zh_context) :].lstrip()
-        out_1, missing_ph_1 = restore_identity_placeholders(raw_out_1, placeholder_pairs)
-        qc_flags_1 = evaluate_qc_flags(
-            chunk.text, out_1, protected_spans=effective_protected_spans
+        res_1 = restore_placeholders_detailed(
+            raw_out_1, placeholder_pairs, expected_counts=expected_counts,
+            literal_tokens=literal_tokens, allow_verbatim=self.is_mock,
         )
-        if missing_ph_1:
+        out_1 = res_1.text
+        qc_flags_1 = evaluate_qc_flags(
+            chunk.text,
+            out_1,
+            protected_spans=soft_spans,
+            protected_intervals=res_1.restored_spans,
+        )
+        if res_1.missing_tokens:
             qc_flags_1.append("placeholder_missing")
+        if res_1.extra_tokens or res_1.unknown_tokens:
+            qc_flags_1.append("placeholder_count_mismatch")
 
         chosen_out = out_1
+        chosen_restored_spans = res_1.restored_spans
         total_p_tok = p_tok_1
         total_c_tok = c_tok_1
         chosen_tps = tps_1
@@ -185,16 +211,26 @@ class BaseInferenceClient(abc.ABC):
                 frequency_penalty=self.decode_cfg.retry_frequency_penalty,
                 max_tokens=max_tokens,
             )
-            out_2, missing_ph_2 = restore_identity_placeholders(raw_out_2, placeholder_pairs)
-            qc_flags_2 = evaluate_qc_flags(
-                chunk.text, out_2, protected_spans=effective_protected_spans
+            res_2 = restore_placeholders_detailed(
+                raw_out_2, placeholder_pairs, expected_counts=expected_counts,
+                literal_tokens=literal_tokens, allow_verbatim=self.is_mock,
             )
-            if missing_ph_2:
+            out_2 = res_2.text
+            qc_flags_2 = evaluate_qc_flags(
+                chunk.text,
+                out_2,
+                protected_spans=soft_spans,
+                protected_intervals=res_2.restored_spans,
+            )
+            if res_2.missing_tokens:
                 qc_flags_2.append("placeholder_missing")
+            if res_2.extra_tokens or res_2.unknown_tokens:
+                qc_flags_2.append("placeholder_count_mismatch")
             total_p_tok += p_tok_2
             total_c_tok += c_tok_2
-            if out_2 and len(qc_flags_2) <= len(qc_flags_1):
+            if out_2 and _output_rank(out_2, qc_flags_2) <= _output_rank(out_1, qc_flags_1):
                 chosen_out = out_2
+                chosen_restored_spans = res_2.restored_spans
                 chosen_tps = tps_2
                 chosen_flags = list(qc_flags_2)
 
@@ -202,7 +238,8 @@ class BaseInferenceClient(abc.ABC):
             chosen_out,
             normalize_quotes=normalize_quotes,
             yuri_pronoun_alert=yuri_pronoun_alert,
-            protected_spans=effective_protected_spans,
+            protected_spans=soft_spans,
+            protected_intervals=chosen_restored_spans,
         )
         if male_pronoun:
             chosen_flags.append("male_pronoun_detected")
@@ -249,6 +286,7 @@ class BaseInferenceClient(abc.ABC):
         normalize_quotes: bool = True,
         yuri_pronoun_alert: bool = True,
         allow_retry: bool = False,
+        registry: Optional[DocumentNameRegistry] = None,
     ) -> ChunkTranslationResult:
         """Retranslate a single selected chunk with custom sampling parameters & supplementary glossary."""
         extra_entries = parse_glossary(extra_glossary_text, source="manual")
@@ -279,6 +317,7 @@ class BaseInferenceClient(abc.ABC):
                 top_p=top_p,
                 frequency_penalty=frequency_penalty,
                 allow_retry=allow_retry,
+                registry=registry,
             )
 
     async def translate_document_stream_events(
@@ -314,11 +353,15 @@ class BaseInferenceClient(abc.ABC):
             if glossary_entries
             else extra_parsed
         )
-        doc_auto_locks = discover_document_name_locks(
+        doc_registry = build_document_name_registry(
             raw_jp_text,
             manual_entries=manual_glossary,
             naming_policy=policy,
         )
+        doc_auto_locks = [
+            GlossaryEntry(src=stem, dst=stem, note="", source="auto")
+            for stem in doc_registry.safe_bare_stems
+        ]
         glossary = (
             merge_glossaries(manual_glossary, doc_auto_locks)
             if doc_auto_locks
@@ -385,6 +428,7 @@ class BaseInferenceClient(abc.ABC):
                                 naming_policy=policy,
                                 normalize_quotes=normalize_quotes,
                                 yuri_pronoun_alert=yuri_pronoun_alert,
+                                registry=doc_registry,
                             )
                             prev_zh_tail = extract_tail_context(res.text, max_chars=150)
                             await event_queue.put(("chunk", res))
@@ -403,6 +447,7 @@ class BaseInferenceClient(abc.ABC):
                                     naming_policy=policy,
                                     normalize_quotes=normalize_quotes,
                                     yuri_pronoun_alert=yuri_pronoun_alert,
+                                    registry=doc_registry,
                                 )
 
                         tasks = [asyncio.create_task(_bounded_worker(c)) for c in chunks]

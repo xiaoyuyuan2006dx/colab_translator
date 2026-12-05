@@ -62,8 +62,13 @@
 # 运行全套离线单元测试
 python3 -m unittest discover -s tests -v
 
+# 纯 CPU 人名保护基准（含密集称呼、大术语表和长段压力样例）
+python3 scripts/benchmark_name_protection.py --repeats 20
+
 # 启动本地 Mock 模式预览完整五标签页 UI
 uv run --offline --with "gradio>=4.44,<6" python -m ui.app --mock --port 7860
 ```
+
+人名保护 Review 修复的本机前后对比见 [`docs/assets/name_protection_review_benchmark.json`](./docs/assets/name_protection_review_benchmark.json)；该基准不包含 GPU 模型推理。
 
 更多详细参数说明、五标签页操作与原理，请阅读 👉 **[详细使用文档 (`docs/USAGE.md`)](./docs/USAGE.md)**。

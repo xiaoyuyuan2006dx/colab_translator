@@ -47,7 +47,7 @@ class WorkProfile:
             "title": self.title,
             "naming_policy": parse_naming_policy(self.naming_policy).value,
             "entries": [
-                {"src": e.src, "dst": e.dst, "note": e.note}
+                {"src": e.src, "dst": e.dst, "note": e.note, "kind": e.kind, "reading": e.reading}
                 for e in self.entries
                 if e.src and e.dst
             ],
@@ -68,7 +68,10 @@ class WorkProfile:
             note = str(item.get("note") or "").strip()
             if src and dst and src not in seen:
                 seen.add(src)
-                entries.append(GlossaryEntry(src=src, dst=dst, note=note, source="manual"))
+                entries.append(GlossaryEntry(
+                    src=src, dst=dst, note=note, source="work",
+                    kind=str(item.get("kind") or ""), reading=str(item.get("reading") or ""),
+                ))
         entries.sort(key=lambda e: (-len(e.src), e.src))
         now = _utc_now_iso()
         return cls(
@@ -257,7 +260,7 @@ class WorkGlossaryStore:
             profile = self.get_work(work_id) or self.ensure_default_work()
             remaining = [e for e in profile.entries if e.src != clean_src]
             remaining.append(
-                GlossaryEntry(src=clean_src, dst=clean_dst, note=clean_note, source="manual")
+                GlossaryEntry(src=clean_src, dst=clean_dst, note=clean_note, source="work")
             )
             remaining.sort(key=lambda e: (-len(e.src), e.src))
             profile.entries = remaining
@@ -293,7 +296,7 @@ class WorkGlossaryStore:
                 if src and dst and src not in seen:
                     seen.add(src)
                     new_entries.append(
-                        GlossaryEntry(src=src, dst=dst, note=note, source="manual")
+                        GlossaryEntry(src=src, dst=dst, note=note, source="work")
                     )
             new_entries.sort(key=lambda e: (-len(e.src), e.src))
             profile.entries = new_entries
@@ -322,7 +325,7 @@ class WorkGlossaryStore:
                 if item.src in by_src and not overwrite_existing:
                     skipped += 1
                     continue
-                by_src[item.src] = item
+                by_src[item.src] = dataclasses.replace(item, source="work")
                 added += 1
             merged = sorted(by_src.values(), key=lambda e: (-len(e.src), e.src))
             profile.entries = merged
@@ -337,7 +340,7 @@ class WorkGlossaryStore:
         merge: bool = True,
     ) -> Tuple[WorkProfile, int]:
         """Import `原文=译文=备注` lines (merging over existing entries or replacing all)."""
-        incoming = parse_glossary(raw_text, source="manual")
+        incoming = parse_glossary(raw_text, source="work")
         with self._lock:
             profile = self.get_work(work_id) or self.ensure_default_work()
             if merge:

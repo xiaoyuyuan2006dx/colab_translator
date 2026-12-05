@@ -9,7 +9,10 @@ from core.chunker import (
     apply_identity_placeholders,
     build_jp_name_lock_entries,
     discover_document_name_locks,
+    extract_candidate_glossary_entries,
     extract_jp_name_honorific_candidates,
+    format_glossary_entries,
+    match_glossary_for_chunk,
     merge_glossaries,
     parse_glossary,
     reconstruct_chunks_text,
@@ -391,6 +394,67 @@ class TestModelPromptsAndMaskedQC(unittest.TestCase):
         # Alert is read-only: never mutates translated text
         self.assertEqual(out2, "“高松燈看着他远去的背影。”")
         self.assertTrue(male_alert2)
+
+    def test_postprocess_normalizes_halfwidth_pixiv_quotes(self) -> None:
+        out, _ = postprocess_chunk_text(
+            "｢琴、琴音酱？那个，没关系吗？｣",
+            normalize_quotes=True,
+            yuri_pronoun_alert=False,
+        )
+        self.assertEqual(out, "“琴、琴音酱？那个，没关系吗？”")
+
+    def test_stutter_tolerant_manual_glossary_matching_and_placeholder_hint(self) -> None:
+        chunk = "｢こ、こと、ちゃん？あの、元気？｣"
+        manual_keep = parse_glossary("ことちゃん=ことちゃん=女性人名，亲密称呼", source="manual")
+        plan_keep = resolve_chunk_glossary(
+            chunk, manual_keep, NamingPolicy.KEEP_JP_NAMES_AND_HONORIFICS
+        )
+        self.assertTrue(any(e.src == "ことちゃん" for e in plan_keep.manual_entries))
+
+        masked, rewritten, pairs = apply_identity_placeholders(chunk, plan_keep.effective_entries)
+        # No exact substring -> no N01 mask, but prompt hint MUST remain in rewritten glossary
+        self.assertEqual(masked, chunk)
+        self.assertEqual(pairs, [])
+        self.assertTrue(any(e.src == "ことちゃん" and e.dst == "ことちゃん" for e in rewritten))
+
+        manual_zh = parse_glossary("ことちゃん=琴音酱=女性人名", source="manual")
+        plan_zh = resolve_chunk_glossary(chunk, manual_zh, NamingPolicy.ZH_LOCALIZED)
+        self.assertTrue(any(e.src == "ことちゃん" and e.dst == "琴音酱" for e in plan_zh.effective_entries))
+
+        # Auto entries must NOT stutter-match, and long unrelated gaps must NOT match
+        auto_entry = [GlossaryEntry(src="ことちゃん", dst="ことちゃん", note="", source="auto")]
+        self.assertEqual(match_glossary_for_chunk(chunk, auto_entry, allow_stutter=True), [])
+        self.assertEqual(
+            match_glossary_for_chunk("ことは、とても遠いちゃん", manual_keep, allow_stutter=True),
+            [],
+        )
+
+    def test_extract_candidate_glossary_entries_and_formatting(self) -> None:
+        sample = (
+            "#学マス #百合 #藤田ことね #秦谷美鈴\n"
+            "「ことちゃん、姫崎先輩が呼んでるよ」\n"
+            "「ことちゃん、本当にありがとう！」\n"
+            "姫崎先輩はベッドの上でアリスに話しかけた。"
+            "ベッドの横でアリスが笑い、ベッドの上のアリスを見つめた。ベッド。"
+        )
+        existing = parse_glossary("藤田ことね=藤田ことね=已有", source="work")
+        cands = extract_candidate_glossary_entries(sample, existing_entries=existing)
+        cand_srcs = [c.src for c in cands]
+
+        self.assertNotIn("藤田ことね", cand_srcs)  # already in existing
+        self.assertNotIn("百合", cand_srcs)       # filtered meta tag
+        self.assertNotIn("学マス", cand_srcs)      # filtered fandom tag
+        self.assertNotIn("ベッド", cand_srcs)      # filtered common loanword
+        self.assertNotIn("こと", cand_srcs)        # filtered common hiragana noun
+        self.assertIn("秦谷美鈴", cand_srcs)
+        self.assertIn("ことちゃん", cand_srcs)
+        self.assertIn("姫崎先輩", cand_srcs)
+        self.assertIn("姫崎", cand_srcs)
+        self.assertIn("アリス", cand_srcs)
+
+        formatted = format_glossary_entries(cands)
+        self.assertIn("秦谷美鈴=秦谷美鈴=标签人名", formatted)
+        self.assertIn("ことちゃん=ことちゃん=女性人名，亲密称呼", formatted)
 
 
 if __name__ == "__main__":

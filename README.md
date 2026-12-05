@@ -3,7 +3,9 @@
 专为阅读日文轻小说、Pixiv 与百合同人打造的 **零本地算力、无审查、私密部署** 日译中翻译工作台。基于 **Google Colab T4 GPU** 与预编译 CUDA `llama-server`，**只需下载单个 Notebook 上传到 Colab 即可开箱使用**。
 
 > 📖 完整参数详解、五标签页操作细则、术语表/占位符机制与本地调试指南，请参阅 **[详细使用文档 (`docs/USAGE.md`)](./docs/USAGE.md)**。
-> 🚀 Colab Tesla T4 三档实测榜单（`24.6s`–`64.9s` / 全线 `0%` 重试）与市面主流方案对比，请参阅 **[实测基准与竞品横评 (`docs/BENCHMARK_AND_COMPARISON.md`)](./docs/BENCHMARK_AND_COMPARISON.md)**。
+> 🚀 Colab Tesla T4 三档实测榜单（`17.3s`–`51.9s` / 全线 `0%` 重试）与市面主流方案对比，请参阅 **[实测基准与竞品横评 (`docs/BENCHMARK_AND_COMPARISON.md`)](./docs/BENCHMARK_AND_COMPARISON.md)**。
+
+![Tesla T4 翻译吞吐与提速实测](./docs/assets/benchmark_throughput.png)
 
 ---
 
@@ -47,10 +49,10 @@
 
 | 档位 ID | 定位 | 默认并发 / 上下文 |
 | :--- | :--- | :--- |
-| `sakura-7b`（默认） | 均衡主力档，原生支持 `[Glossary]` | `6 并发 / 12288` |
-| `murasaki-4b` | 极速响应档，ACGN 轻小说特化 | `6 并发 / 12288` |
-| `sakura-14b` | 高文笔精翻档（T4 16GB 下显存占用较高） | `4 并发 / 8192` |
-| `hymt-1.8b` | 轻量通用翻译对照档 | `6 并发 / 12288` |
+| `sakura-7b`（默认） | 均衡主力档，原生支持 `[Glossary]` | `8 并发 / 12288` |
+| `murasaki-4b` | 极速响应档，ACGN 轻小说特化 | `10 并发 / 15360` |
+| `sakura-14b` | 高文笔精翻档（T4 16GB 下显存占用较高） | `6 并发 / 9216` |
+| `hymt-1.8b` | 轻量通用翻译对照档 | `8 并发 / 12288` |
 
 ---
 

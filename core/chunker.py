@@ -502,14 +502,42 @@ def merge_glossaries(*entry_groups: Sequence[GlossaryEntry]) -> List[GlossaryEnt
     return merged
 
 
+_STUTTER_SEP_PATTERN = r"[、,…・っッー—―\s]{0,3}"
+
+
+def _matches_with_stutter(chunk_text: str, src: str) -> bool:
+    """Allow Japanese hesitation/stutter punctuation between characters of a manual glossary term."""
+    if not src or len(src) < 2 or len(src) > 16:
+        return False
+    if not any(ord(ch) > 127 for ch in src):
+        return False
+    pattern = _STUTTER_SEP_PATTERN.join(re.escape(ch) for ch in src)
+    match = re.search(pattern, chunk_text)
+    if not match:
+        return False
+    # Keep matched span compact so unrelated text never bridges across a long gap
+    return (match.end() - match.start()) <= (len(src) + 5)
+
+
 def match_glossary_for_chunk(
     chunk_text: str,
     entries: Sequence[GlossaryEntry],
+    *,
+    allow_stutter: bool = False,
 ) -> List[GlossaryEntry]:
-    """Return glossary entries whose `src` occurs in `chunk_text`, longest `src` first."""
+    """Return glossary entries whose `src` occurs in `chunk_text`, longest `src` first.
+
+    When `allow_stutter=True`, manual/work entries also match Japanese hesitation/stutter
+    variants (e.g. `こ、こと、ちゃん` matching `ことちゃん`) purely to trigger prompt injection.
+    """
     if not entries or not chunk_text:
         return []
-    matched = [entry for entry in entries if entry.src in chunk_text]
+    matched: List[GlossaryEntry] = []
+    for entry in entries:
+        if entry.src in chunk_text:
+            matched.append(entry)
+        elif allow_stutter and entry.source != "auto" and _matches_with_stutter(chunk_text, entry.src):
+            matched.append(entry)
     matched.sort(key=lambda item: (-len(item.src), item.src))
     return matched
 
@@ -667,6 +695,205 @@ def discover_document_name_locks(
     return sorted(discovered.values(), key=lambda item: (-len(item.src), item.src))
 
 
+_PIXIV_TAG_RE = re.compile(
+    r"[#＃]([一-龥々ヶァ-ヴーぁ-ん]{2,8})(?=[\s#＃、,，。/／()（）\[\]【】]|$)"
+)
+_PIXIV_NON_NAME_TAG_SUBSTRINGS: Tuple[str, ...] = (
+    "小説",
+    "百合",
+    "同人",
+    "創作",
+    "学園",
+    "アイドル",
+    "マスター",
+    "学マス",
+    "短編",
+    "長編",
+    "中編",
+    "連載",
+    "完結",
+    "エロ",
+    "恋愛",
+    "純愛",
+    "日常",
+    "オリジナル",
+    "二次",
+    "漫画",
+    "イラスト",
+    "注意",
+    "閲覧",
+    "女体化",
+    "微エロ",
+    "裏",
+    "夢",
+    "主",
+)
+_KATAKANA_TOKEN_RE = re.compile(r"(?<![ァ-ヴー・])[ァ-ヴー]{2,8}(?![ァ-ヴー・])")
+_KATAKANA_CANDIDATE_STOPWORDS: Set[str] = {
+    "ベッド",
+    "パンツ",
+    "スカート",
+    "シャツ",
+    "ブラ",
+    "ブラジャー",
+    "スマホ",
+    "ドア",
+    "シャワー",
+    "タオル",
+    "トイレ",
+    "テーブル",
+    "ソファー",
+    "ソファ",
+    "カーテン",
+    "クッション",
+    "ポケット",
+    "ボタン",
+    "リボン",
+    "ピアス",
+    "メイク",
+    "メッセージ",
+    "アプリ",
+    "カメラ",
+    "テレビ",
+    "エアコン",
+    "エレベーター",
+    "マンション",
+    "アパート",
+    "コンビニ",
+    "カフェ",
+    "レストラン",
+    "ホテル",
+    "クラス",
+    "グループ",
+    "メンバー",
+    "ライブ",
+    "レッスン",
+    "ステージ",
+    "アイドル",
+    "ファン",
+    "コメント",
+    "サイズ",
+    "タイプ",
+    "タイミング",
+    "バランス",
+    "ペース",
+    "リズム",
+    "イメージ",
+    "テンション",
+    "リアクション",
+    "ピンク",
+    "ミルク",
+    "キス",
+    "ハグ",
+    "ドキドキ",
+    "ワクワク",
+    "ニコニコ",
+    "ニヤニヤ",
+    "ソワソワ",
+    "モジモジ",
+    "ジロジロ",
+    "チラチラ",
+    "ビクビク",
+    "ブルブル",
+    "フラフラ",
+    "クラクラ",
+    "ボロボロ",
+    "ペロペロ",
+    "ハァハァ",
+    "ゼェゼェ",
+    "ゴクン",
+    "ドクン",
+    "ピクン",
+    "ビクン",
+}
+
+
+def extract_candidate_glossary_entries(
+    full_text: str,
+    existing_entries: Sequence[GlossaryEntry] = (),
+    *,
+    max_candidates: int = 24,
+) -> List[GlossaryEntry]:
+    """Deterministically scan a Japanese document for candidate character names & honorifics.
+
+    Extracts:
+    1) Pixiv/fanfic `#tag` character names (e.g. `#藤田ことね`, `#秦谷美鈴`)
+    2) Frequent `name + honorific` expressions (e.g. `ことちゃん`, `姫崎先輩`) and clean bare stems
+    3) Frequent Katakana proper nouns (`count >= 3`)
+
+    Skips entries already present in `existing_entries` and returns ready-to-edit `GlossaryEntry` items.
+    """
+    if not full_text or not full_text.strip():
+        return []
+
+    existing_srcs = {e.src for e in existing_entries if e.src}
+    candidates: List[GlossaryEntry] = []
+    seen: Set[str] = set(existing_srcs)
+
+    def _add(src: str, note: str) -> None:
+        if len(candidates) >= max_candidates:
+            return
+        cleaned = (src or "").strip()
+        if not cleaned or cleaned in seen:
+            return
+        seen.add(cleaned)
+        candidates.append(GlossaryEntry(src=cleaned, dst=cleaned, note=note, source="manual"))
+
+    # 1. Pixiv / header `#tag` character names (scan top section first, plus any tag lines)
+    for m in _PIXIV_TAG_RE.finditer(full_text[:3000]):
+        tag = m.group(1)
+        if any(bad in tag for bad in _PIXIV_NON_NAME_TAG_SUBSTRINGS):
+            continue
+        if tag in _HIRAGANA_NON_NAME_STEMS or tag in _KANJI_NON_NAME_STEMS:
+            continue
+        if tag in _KATAKANA_CANDIDATE_STOPWORDS or tag in _KATAKANA_NON_NAME_STEMS:
+            continue
+        _add(tag, "标签人名")
+
+    # 2. Honorific full matches & bare stems ranked by frequency
+    full_counts: dict[str, int] = {}
+    stem_counts: dict[str, int] = {}
+    for _, _, full, stem, _ in _extract_jp_name_honorific_occurrences(full_text):
+        if stem:
+            full_counts[full] = full_counts.get(full, 0) + 1
+            if len(stem) >= 2 and stem not in _HIRAGANA_COMMON_NOUN_NO_BARE_LOCK:
+                stem_counts[stem] = stem_counts.get(stem, 0) + 1
+
+    for full, _ in sorted(full_counts.items(), key=lambda kv: (-kv[1], -len(kv[0]), kv[0])):
+        _add(full, _infer_placeholder_semantic_note(full))
+
+    for stem, count in sorted(stem_counts.items(), key=lambda kv: (-kv[1], -len(kv[0]), kv[0])):
+        if count >= 2:
+            _add(stem, "人名")
+
+    # 3. High-frequency Katakana proper nouns
+    kata_counts: dict[str, int] = {}
+    for m in _KATAKANA_TOKEN_RE.finditer(full_text):
+        tok = m.group(0)
+        if tok.endswith("ッ") or tok in _KATAKANA_NON_NAME_STEMS or tok in _KATAKANA_CANDIDATE_STOPWORDS:
+            continue
+        kata_counts[tok] = kata_counts.get(tok, 0) + 1
+
+    for tok, count in sorted(kata_counts.items(), key=lambda kv: (-kv[1], -len(kv[0]), kv[0])):
+        if count >= 3:
+            _add(tok, "高频片假名")
+
+    return candidates
+
+
+def format_glossary_entries(entries: Sequence[GlossaryEntry]) -> str:
+    """Serialize `GlossaryEntry` items to `src=dst=note` lines."""
+    lines: List[str] = []
+    for entry in entries:
+        if not entry.src or not entry.dst:
+            continue
+        if entry.note:
+            lines.append(f"{entry.src}={entry.dst}={entry.note}")
+        else:
+            lines.append(f"{entry.src}={entry.dst}")
+    return "\n".join(lines)
+
+
 def resolve_chunk_glossary(
     chunk_text: str,
     manual_entries: Sequence[GlossaryEntry],
@@ -679,7 +906,11 @@ def resolve_chunk_glossary(
     incoming_manual = [entry for entry in manual_entries if entry.source != "auto"]
     incoming_auto = [entry for entry in manual_entries if entry.source == "auto"]
 
-    matched_manual = match_glossary_for_chunk(chunk_text, incoming_manual)
+    matched_manual = match_glossary_for_chunk(
+        chunk_text,
+        incoming_manual,
+        allow_stutter=True,
+    )
     manual_src_set = {entry.src for entry in matched_manual}
 
     # Compute exact character intervals `[m_start, m_end)` covered by matched manual terms
@@ -904,6 +1135,16 @@ def apply_identity_placeholders(
 
     for entry in identity_entries:
         if entry.src not in working_text:
+            # Keep stutter-matched manual entries as prompt hints without ASCII masking
+            if entry.source != "auto":
+                rewritten_glossary.append(
+                    GlossaryEntry(
+                        src=entry.src,
+                        dst=entry.dst,
+                        note=_infer_placeholder_semantic_note(entry.src, entry.note),
+                        source=entry.source,
+                    )
+                )
             continue
         while True:
             token = f"N{counter:02d}"

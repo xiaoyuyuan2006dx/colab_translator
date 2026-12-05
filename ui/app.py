@@ -22,6 +22,8 @@ from clients.inference import BaseInferenceClient
 from core.book_io import ParsedBook, parse_book_file
 from core.book_pipeline import BookTranslationRunner
 from core.chunker import (
+    extract_candidate_glossary_entries,
+    format_glossary_entries,
     merge_glossaries,
     parse_glossary,
     resolve_chunk_glossary,
@@ -1214,6 +1216,39 @@ class WorkbenchController:
             f"按 ~{self.default_chunk_chars} 字切分预计约 **{est_chunks}** 段）"
         )
 
+    def scan_candidate_names_for_text(
+        self,
+        jp_text: str,
+        work_id: str,
+        existing_extra_text: str = "",
+    ) -> Tuple[str, str]:
+        """Deterministically scan Japanese text for candidate character names & append to extra glossary."""
+        if not (jp_text or "").strip():
+            return existing_extra_text or "", "⚠️ 请先粘贴日文原文后再扫描。"
+        profile = (
+            self.glossary_store.get_work(work_id)
+            or self.glossary_store.ensure_default_work()
+        )
+        existing_extra = parse_glossary(existing_extra_text or "", source="manual")
+        existing_all = merge_glossaries(existing_extra, profile.entries)
+        candidates = extract_candidate_glossary_entries(
+            jp_text,
+            existing_entries=existing_all,
+            max_candidates=24,
+        )
+        if not candidates:
+            return (
+                existing_extra_text or "",
+                "ℹ️ 未发现新的候选人名（已有条目均在作品库或临时表中）。",
+            )
+        appended_block = format_glossary_entries(candidates)
+        base = (existing_extra_text or "").strip()
+        merged_text = f"{base}\n{appended_block}" if base else appended_block
+        return (
+            merged_text,
+            f"✅ 新增 **{len(candidates)}** 条候选人名（可直接修改中间列译名或删除误检）",
+        )
+
     def format_runtime_overview(self, incognito: bool = False) -> str:
         incog_badge = (
             "🕵️ **已开启无痕模式**（本次快翻与整书任务均不写入 SQLite 历史库与云盘导出目录）"
@@ -2020,6 +2055,12 @@ def build_gradio_app(controller: WorkbenchController) -> Any:
                             )
                         with gr.Column(elem_classes=["acgn-rail-section"]):
                             with gr.Accordion("＋ 临时补充术语（高于作品库）", open=False):
+                                scan_names_btn = gr.Button(
+                                    "🔍 扫描候选人名",
+                                    variant="secondary",
+                                    size="sm",
+                                )
+                                scan_names_status_md = gr.Markdown("")
                                 extra_glossary_box = gr.Textbox(
                                     show_label=False,
                                     placeholder="先輩=学姐=临时覆盖\n高松燈=高松燈=原名锁定",
@@ -2457,6 +2498,14 @@ def build_gradio_app(controller: WorkbenchController) -> Any:
             fn=controller.count_jp_chars_markdown,
             inputs=[jp_input_box],
             outputs=[char_counter_md],
+            show_progress="hidden",
+            queue=False,
+        )
+
+        scan_names_btn.click(
+            fn=controller.scan_candidate_names_for_text,
+            inputs=[jp_input_box, global_work_dd, extra_glossary_box],
+            outputs=[extra_glossary_box, scan_names_status_md],
             show_progress="hidden",
             queue=False,
         )

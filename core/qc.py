@@ -137,6 +137,8 @@ def postprocess_chunk_text(
         processed = (
             processed.replace("「", "“")
             .replace("」", "”")
+            .replace("｢", "“")
+            .replace("｣", "”")
             .replace("『", "‘")
             .replace("』", "’")
         )

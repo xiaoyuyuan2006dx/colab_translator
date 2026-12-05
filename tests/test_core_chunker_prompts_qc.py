@@ -412,10 +412,13 @@ class TestModelPromptsAndMaskedQC(unittest.TestCase):
         self.assertTrue(any(e.src == "ことちゃん" for e in plan_keep.manual_entries))
 
         masked, rewritten, pairs = apply_identity_placeholders(chunk, plan_keep.effective_entries)
-        # No exact substring -> no N01 mask, but prompt hint MUST remain in rewritten glossary
-        self.assertEqual(masked, chunk)
-        self.assertEqual(pairs, [])
-        self.assertTrue(any(e.src == "ことちゃん" and e.dst == "ことちゃん" for e in rewritten))
+        # Stuttered `こと、ちゃん` MUST be masked as `N01` while preserving leading `こ、`
+        self.assertEqual(masked, "｢こ、N01？あの、元気？｣")
+        self.assertEqual(pairs, [("N01", "ことちゃん")])
+        self.assertTrue(any(e.src == "N01" and e.dst == "N01" for e in rewritten))
+        restored, missing = restore_identity_placeholders("“小、N01？那个，还好吗？”", pairs)
+        self.assertEqual(restored, "“小、ことちゃん？那个，还好吗？”")
+        self.assertEqual(missing, [])
 
         manual_zh = parse_glossary("ことちゃん=琴音酱=女性人名", source="manual")
         plan_zh = resolve_chunk_glossary(chunk, manual_zh, NamingPolicy.ZH_LOCALIZED)

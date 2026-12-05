@@ -505,18 +505,25 @@ def merge_glossaries(*entry_groups: Sequence[GlossaryEntry]) -> List[GlossaryEnt
 _STUTTER_SEP_PATTERN = r"[、,…・っッー—―\s]{0,3}"
 
 
-def _matches_with_stutter(chunk_text: str, src: str) -> bool:
-    """Allow Japanese hesitation/stutter punctuation between characters of a manual glossary term."""
+def _find_stutter_match(chunk_text: str, src: str) -> Optional[re.Match[str]]:
+    """Return compact regex match if `src` appears with Japanese hesitation/stutter punctuation."""
     if not src or len(src) < 2 or len(src) > 16:
-        return False
+        return None
     if not any(ord(ch) > 127 for ch in src):
-        return False
+        return None
     pattern = _STUTTER_SEP_PATTERN.join(re.escape(ch) for ch in src)
     match = re.search(pattern, chunk_text)
     if not match:
-        return False
+        return None
     # Keep matched span compact so unrelated text never bridges across a long gap
-    return (match.end() - match.start()) <= (len(src) + 5)
+    if (match.end() - match.start()) > (len(src) + 5):
+        return None
+    return match
+
+
+def _matches_with_stutter(chunk_text: str, src: str) -> bool:
+    """Allow Japanese hesitation/stutter punctuation between characters of a manual glossary term."""
+    return _find_stutter_match(chunk_text, src) is not None
 
 
 def match_glossary_for_chunk(
@@ -727,6 +734,11 @@ _PIXIV_NON_NAME_TAG_SUBSTRINGS: Tuple[str, ...] = (
     "裏",
     "夢",
     "主",
+    "セックス",
+    "レズ",
+    "R18",
+    "R-18",
+    "官能",
 )
 _KATAKANA_TOKEN_RE = re.compile(r"(?<![ァ-ヴー・])[ァ-ヴー]{2,8}(?![ァ-ヴー・])")
 _KATAKANA_CANDIDATE_STOPWORDS: Set[str] = {
@@ -1134,24 +1146,25 @@ def apply_identity_placeholders(
     counter = 1
 
     for entry in identity_entries:
+        stutter_match: Optional[re.Match[str]] = None
         if entry.src not in working_text:
-            # Keep stutter-matched manual entries as prompt hints without ASCII masking
             if entry.source != "auto":
-                rewritten_glossary.append(
-                    GlossaryEntry(
-                        src=entry.src,
-                        dst=entry.dst,
-                        note=_infer_placeholder_semantic_note(entry.src, entry.note),
-                        source=entry.source,
-                    )
-                )
-            continue
+                stutter_match = _find_stutter_match(working_text, entry.src)
+            if stutter_match is None:
+                continue
         while True:
             token = f"N{counter:02d}"
             counter += 1
             if token not in working_text and token not in chunk_text:
                 break
-        working_text = working_text.replace(entry.src, token)
+        if stutter_match is not None:
+            working_text = (
+                working_text[: stutter_match.start()]
+                + token
+                + working_text[stutter_match.end() :]
+            )
+        else:
+            working_text = working_text.replace(entry.src, token)
         placeholder_pairs.append((token, entry.src))
         rewritten_glossary.append(
             GlossaryEntry(
